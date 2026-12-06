@@ -1,0 +1,3 @@
+# Eigene Wörter: ein Wort je Zeile (z.B. Fachbegriffe, Namen, Abkürzungen aus Ihren Dokumenten).
+# Sie gelten bei der Texterkennung als gültige Wörter: Unsicher gelesene ähnliche Wörter können zu ihnen korrigiert
+# werden, und sie selbst werden nicht "korrigiert". Zeilen mit # sind Kommentare.

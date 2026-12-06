@@ -1,0 +1,26 @@
+# Nur das Programm gehört ins Repository. Alles andere bleibt draußen: eigene Dokumente (gesammelt*), Testdaten
+# (test), die PaddleOCR-Umgebung (paddle), Einstellungen, Verknüpfungen. Neue Dateien im Hauptordner sind
+# zunächst ausgeschlossen und müssen hier ausdrücklich erlaubt werden.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/LICENSE
+!/LIESMICH.txt
+!/pdf_ocr.py
+!/engine.py
+!/folienmodus.py
+!/paddle_leser.py
+!/lexicon.py
+!/macui.py
+!/windrop.py
+!/build_portable.py
+!/paddle_einrichten.cmd
+!/paddle_versionen.txt
+!/glyphless.ttf
+!/pdf-ocr.ico
+!/wordlists/
+!/tessdata/
+# Englisches Sprachmodell: vom Programm nicht benutzt (LANG = "deu")
+/tessdata/eng.traineddata
+__pycache__/

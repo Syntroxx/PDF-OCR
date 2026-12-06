@@ -1,0 +1,149 @@
+﻿PDF-OCR – Texterkennung für PDF-Dateien (portable Version)
+============================================================
+Version 1.0.0
+
+Starten
+  Doppelklick auf PDF-OCR.exe. Es muss nichts installiert werden – der Ordner kann
+  auf einem USB-Stick liegen oder auf einen anderen Windows-Rechner kopiert werden.
+  Wichtig: Den ganzen Ordner zusammen lassen (die .exe braucht die Unterordner).
+
+Benutzung
+  1. PDF-Dateien oder ganze Ordner ins Fenster ziehen
+     (oder "Hinzufügen" -> Dateien/Ordner, Strg+O, oder Dateien auf PDF-OCR.exe ziehen).
+     Frühere Ergebnisse (Name endet auf "_OCR") und Dateien, die schon in der Liste stehen, überspringt das
+     Programm; unten in der Liste erscheint dann "Trotzdem hinzufügen".
+  2. "Erkennen" – der Kreis vor jeder Datei füllt sich mit ihrem Fortschritt (auch innerhalb einer Seite:
+     Hauptlesung, Nachlese, im Folienmodus PaddleOCR); unter "Details anzeigen" steht laufend, welche
+     Seite gerade wie bearbeitet wird, und für jede fertige Seite eine Zeile mit Wortzahl und Dauer.
+     Jede fertige Datei wird sofort neben dem Original gespeichert, als "Name_OCR.pdf" (abschaltbar). Eine
+     vorhandene Datei wird dabei nie überschrieben – dann heißt das Ergebnis "Name_OCR (2).pdf".
+     Am Ende fasst eine Meldung unten in der Liste den Lauf zusammen, mit "Kontrollansicht" und "Ordner öffnen"
+     (bei Fehlern bleibt sie stehen, bis man sie schließt); die Statuszeile behält die Zusammenfassung.
+  3. Über der Liste: "Öffnen" (oder Doppelklick) zeigt das Ergebnis der gewählten Datei, "Kontrollansicht"
+     (Strg+K) ihre Seiten mit umrandeten erkannten Wörtern und dem erkannten Text daneben: Was umrandet ist,
+     findet die Suche. Dort blättern "‹ Zurück" und "Weiter ›" (oder die Pfeiltasten), oben rechts wählt man
+     "Seiten mit Text" oder "Alle Seiten", und "Kopieren" nimmt den ganzen erkannten Text der Seite.
+     "Entfernen" (Entf) und "Alle entfernen" nehmen Dateien nur aus der Liste.
+     (Rechtsklick außerdem: Ergebnis oder Original im Explorer zeigen, Exportieren)
+     Zu lange Namen und Meldungen kürzt die Liste mit "…"; ruht die Maus darauf, steht der ganze Text daneben.
+  4. "Exportieren" (Strg+E) speichert zusätzlich an einem anderen Ort (markierte Dateien oder alle fertigen)
+  Das Original bleibt unverändert. Das Ergebnis enthält eine unsichtbare Textebene:
+  Text lässt sich suchen, markieren und kopieren. Was auf fast jeder Folie eines Foliensatzes gleich als Bild
+  steht, etwa ein Logo, wird auf allen Folien einheitlich gelesen (dieselbe Lesung an derselben Stelle).
+
+Einstellungen (rechts im Fenster, in drei Gruppen; werden in "einstellungen.json" neben der .exe gespeichert;
+das "ⓘ" neben jeder Einstellung erklärt sie, das Zahnrad oben rechts blendet die Einstellungen aus und ein)
+  Erkennung
+  - Genauigkeit "Maximal" (empfohlen) oder "Schnell": etwa 2-3x schneller, für saubere digitale
+    PDFs fast genauso gut, bei schlechten Scans deutlich schwächer
+  - Folienmodus (PaddleOCR liegt bei, anfangs eingeschaltet, siehe unten)
+  - Formeln erkennen (im Folienmodus, anfangs eingeschaltet, siehe "Formeln")
+  - Frakturschrift: Auto (empfohlen), Immer oder Aus (siehe "Alte Drucke in Fraktur")
+  - Seiten geradestellen: schief oder quer liegende Seiten vor dem Lesen gerade stellen
+  Speichern
+  - Neben dem Original speichern (anfangs eingeschaltet)
+  - Namenszusatz (Standard "_OCR")
+  - Ordner nach Export öffnen
+  Darstellung
+  - Design: Auto (wie in Windows eingestellt), Hell oder Dunkel
+
+Eigene Wörter
+  Fachbegriffe, Namen oder Abkürzungen, die die Erkennung nicht kennt, können in
+  wordlists\eigene_woerter.txt eingetragen werden (ein Wort je Zeile). Sie gelten dann als gültige
+  Wörter: Unsicher gelesene ähnliche Wörter werden zu ihnen korrigiert. Ein Fachwörterbuch für
+  Fernerkundung, Geoinformatik und Bildverarbeitung ist bereits enthalten (wordlists\fachwoerter.txt).
+
+Folienmodus (optional, PaddleOCR)
+  Für Vorlesungsfolien: Bildtext (Diagrammbeschriftungen, Tabellen und Zahlen als Bild, Screenshots)
+  liest zusätzlich die Texterkennung PaddleOCR, und beide Ergebnisse werden Wort für Wort abgeglichen.
+  Gemessen an drei weiteren Vorlesungen (zwei Foliensätze, ein Lehrbuchscan): rund 96 % statt 80 % der
+  Wörter im Bildtext richtig (Tabellen auf Folien 80 % -> 100 %, Diagramme 71 % -> 91 %, Tabellen im
+  Lehrbuchscan 50 % -> 88 %); auf sauberen Text-Scans ändert sich praktisch nichts (99,1 % -> 99,2 %).
+  Unabhängig geprüft an einer vierten, vorher unberührten Vorlesung: Bildtext in moderner Schrift 89 % ->
+  99 % (Tabellen 82 % -> 100 %, Diagramme 93 % -> 98 %). Zuletzt an zwei zurückgehaltenen Dateien (Foliensatz und
+  Buchscan, 853 Wörter, Regeln dort nicht entwickelt): 63,7 % ohne, 83,1 % mit PaddleOCR. Fraktur liest der Folienmodus wie die normale
+  Erkennung (siehe "Alte Drucke in Fraktur"); PaddleOCR liest dort nicht mit, es kennt diese Schrift nicht.
+  Folien (Querformat) mit eigenen Bildern liest PaddleOCR immer; Seiten im Hochformat nur, wenn die normale
+  Erkennung dort unsicher ist (z.B. Lehrbuchseiten mit Tabellen, schlechte Faxe) – saubere Text-Scans liest sie
+  schon fast fehlerfrei. Reine Textfolien, deren einziges Bild das Logo der Folienvorlage ist, liest PaddleOCR
+  nicht (dort gibt es keinen Bildtext), und von den übrigen Folien nur den Ausschnitt mit eigenem Inhalt, ohne
+  die Folienvorlage. Das Protokoll nennt am Ende jeder Datei die Rechenzeit nach Stufen. Der Folienmodus ist
+  langsamer (je Seite mit Bildtext etwa 2-5 Sekunden, dicht bedruckte Scans bis etwa 30 Sekunden) und braucht etwa
+  4-5 GB freien Arbeitsspeicher zusätzlich (gemessen: 3,8 GB für eine Folie oder A4-Seite in 200 dpi; Großformate
+  liest er kleiner). Ab 6 Seiten mit Bildern laufen zwei PaddleOCR-Prozesse nebeneinander,
+  wenn mindestens 8 logische Kerne und 12,5 GB freier Arbeitsspeicher da sind. Ist zu wenig frei,
+  startet PaddleOCR gar nicht und das Protokoll sagt es; ist es knapp, erscheint ein Hinweis, und Seiten, für die
+  der Speicher nicht reicht, werden ohne PaddleOCR gelesen. Startet PaddleOCR nicht, geht der Lauf ohne weiter.
+  "Abbrechen" beendet auch PaddleOCR sofort.
+  PaddleOCR liegt bei: Der Ordner "paddle" (1,9 GB) enthält ein eigenes Python 3.12.10 mit
+  PaddleOCR 3.7.0 und PaddlePaddle 3.3.1, die Erkennungsmodelle und die nötige Visual-C++-Laufzeit.
+  Es muss nichts eingerichtet oder installiert werden, und der Folienmodus lädt nichts aus dem Internet. Er ist von
+  Anfang an eingeschaltet (Schalter "Folienmodus" in den Einstellungen): ausschalten, wenn es schneller
+  gehen soll oder der Arbeitsspeicher knapp ist. Ohne Fenster liest das Programm nur mit --folien so (siehe unten).
+  Der Ordner "paddle" gehört nicht zur .exe. Wer den Folienmodus nie braucht, kann den Ordner löschen – das Programm
+  liest dann ohne PaddleOCR, und statt des Schalters steht "nicht eingerichtet". Außerhalb des Programmordners
+  legt PaddleOCR nur den leeren Ordner %USERPROFILE%\.cache\paddle an.
+
+Formeln (im Folienmodus)
+  Für Hefte, Mitschriften und Folien mit Mathematik: Das Programm sucht Formeln auf der Seite und liest sie mit
+  eigenen Modellen (PP-DocLayout_plus-L findet sie, PP-FormulaNet_plus-L liest sie, auch handgeschrieben). In die
+  Textebene kommen sie als lesbarer Text statt zerlegter Zeichen, etwa "√(5² + 2²) = √29", "x ∈ ℝ" oder "(1; 1; 0)"
+  für einen Vektor, und zwar auf den Zeichen der Formel, so dass Suchen und Markieren passen. Unabhängig geprüft an
+  vier vorher unberührten Schulheften (16 Seiten voller Handschrift, Regeln dort nicht entwickelt): von 40 zufällig
+  gezogenen geänderten Stellen 31 besser, 2 schlechter, 7 unklar oder gemischt; an zurückgehaltenen Vorlesungsfolien
+  gleich viele richtige Wörter und kein zusätzlicher Unsinn. Bekannte Schwächen: Linien von Karopapier hält das
+  Modell manchmal für einen Bruchstrich, einzelne handgeschriebene Zeichen verwechselt es (9/3, s/5, g/0).
+  Formeln kosten Zeit, etwa 8 Sekunden je Formel: Heftseiten voller Rechnungen dauern bis etwa 100 Sekunden
+  (gemessen: 16 Heftseiten 27 statt knapp 4 Minuten), Vorlesungsfolien etwa ein Viertel länger. Wer keine Formeln
+  braucht oder es eilig hat, schaltet "Formeln erkennen" in den Einstellungen aus. Ohne Fenster liest das Programm
+  Formeln nur mit --folien --formeln.
+
+Alte Drucke in Fraktur
+  Seiten in Frakturschrift (gebrochene Schrift, etwa Drucke des 18./19. Jahrhunderts) erkennt das Programm
+  selbst und liest sie mit einem eigenen Fraktur-Modell; heutige Schreibweise der Zeichen (ſ -> s, aͤ -> ä),
+  damit die Suche sie findet. Auch Bilder, die sonst schlecht lesbar sind, versucht "Auto" mit diesem Modell; die
+  bessere Lesung gilt. Gemessen an Fraktur-Folien einer Vorlesung (Buchscans von 1754, in die Folien
+  eingefügt, teils nur 70-180 dpi): 54 % -> 75 % der Wörter richtig, an der Entwicklungsfolie 49 % -> 93 %.
+  Je besser der Scan aufgelöst ist, desto besser. Das Protokoll vermerkt solche Seiten mit "Fraktur".
+  Manche gebrochene Schriften (etwa in Urkunden der 1930er-Jahre) erkennt die Automatik nicht. Dafür gibt es
+  die Einstellung "Immer": Jede Seite wird zusätzlich mit dem Fraktur-Modell gelesen, die bessere Lesung gilt
+  (etwas langsamer). "Aus" schaltet das Fraktur-Modell ab.
+  Außerdem liest das Programm Bilder, die in eine Folie verzerrt (gestreckt oder gestaucht) eingefügt wurden,
+  zusätzlich entzerrt und behält die bessere Lesung ("Bild entzerrt" im Protokoll).
+
+Voraussetzungen
+  Windows 10 oder 11, 64 Bit. Etwa 1-5 Sekunden pro Seite (je nach Rechner und Vorlage;
+  schlechte Scans brauchen länger als Folien mit wenig Bildtext).
+
+Hinweise
+  - Beim ersten Start kann Windows SmartScreen warnen ("Unbekannter Herausgeber"),
+    weil das Programm nicht signiert ist: "Weitere Informationen" -> "Trotzdem ausführen".
+  - Vom USB-Stick startet das Programm etwas langsamer als von der Festplatte.
+  - Der Ordner enthält wegen des Folienmodus rund 25 000 Dateien (2,1 GB): Entpacken und Kopieren dauern
+    ein paar Minuten. Die Pfade darin sind bis zu 159 Zeichen lang, und Windows erlaubt meist nur 260 – den Ordner
+    deshalb nicht zu tief verschachtelt ablegen (gut: C:\PDF-OCR oder direkt im Benutzerordner).
+  - Ohne Fenster (z.B. für Skripte):
+      PDF-OCR.exe --batch [--schnell] [--folien] [--formeln] [--fraktur=auto|immer|aus] ZIELORDNER datei1.pdf datei2.pdf
+    Ergebnisse und ein Protokoll landen im Zielordner. Gleich benannte Dateien aus verschiedenen Ordnern
+    heißen dort "Name_OCR.pdf", "Name_OCR (2).pdf" usw. (ebenso beim Exportieren im Fenster).
+
+Enthaltene Software und Lizenzen
+  - Tesseract OCR 5 (Apache-2.0), Windows-Build der UB Mannheim, mit Leptonica und
+    weiteren Bibliotheken (siehe tesseract\LICENSE, tesseract\AUTHORS)
+  - Tesseract-Sprachmodelle tessdata_best "deu" und "osd" (Apache-2.0); "deu_int" ist dasselbe
+    Modell mit ganzzahligen Gewichten (für den Schnell-Modus)
+  - Fraktur-Modell "frak2021" der Universitätsbibliothek Mannheim (Stefan Weil), tessdata\frak2021.traineddata
+    (frak2021-0.905 aus tessdata_best), CC0 1.0: https://doi.org/10.5281/zenodo.10125246
+  - Wortlisten aus den Tesseract-Sprachmodellen (Apache-2.0); Fachwörterbuch selbst zusammengestellt
+  - Python (PSF-Lizenz), PyMuPDF (GNU AGPL-3.0), OpenCV (Apache-2.0), NumPy (BSD), Pillow (MIT-CMU),
+    pikepdf/qpdf (MPL-2.0 / Apache-2.0), Tcl/Tk (BSD-artig)
+  - Im Ordner "paddle" (für den Folienmodus, nicht Teil der .exe): Python 3.12.10 (PSF-Lizenz, paddle\LICENSE.txt);
+    PaddlePaddle, PaddleOCR und PaddleX (Apache-2.0) mit den Modellen PP-DocLayout_plus-L, PP-FormulaNet_plus-L, PP-OCRv6_medium_det, PP-OCRv6_medium_rec
+    (Apache-2.0, siehe paddle\modelle\official_models) und ihren Abhängigkeiten, u.a. NumPy, OpenCV, pandas, Pillow,
+    Shapely sowie Intel MKL, oneDNN und OpenMP im PaddlePaddle-Paket – die Lizenztexte stehen je Paket in
+    paddle\Lib\site-packages\<Paket>-<Version>.dist-info; Laufzeitbibliotheken von Microsoft Visual C++:
+    vcruntime140.dll, vcruntime140_1.dll.
+    Die Umgebung wurde mit quellcode\paddle_einrichten.cmd aus den Paketversionen in quellcode\paddle_versionen.txt
+    eingerichtet.
+  Der Quellcode dieses Programms liegt im Ordner "quellcode". Wegen PyMuPDF (AGPL) gilt:
+  Wer das Programm weitergibt, muss den Quellcode mitgeben – er ist hier enthalten.
