@@ -126,6 +126,7 @@ Folienmodus (optional, PaddleOCR)
   wenn mindestens 8 logische Kerne und 12,5 GB freier Arbeitsspeicher da sind. Ist zu wenig frei,
   startet PaddleOCR gar nicht und das Protokoll sagt es; ist es knapp, erscheint ein Hinweis, und Seiten, für die
   der Speicher nicht reicht, werden ohne PaddleOCR gelesen. Startet PaddleOCR nicht, geht der Lauf ohne weiter.
+  Bei mehreren Dateien startet PaddleOCR einmal und liest alle (gelesen wird wie Datei für Datei).
   "Abbrechen" beendet auch PaddleOCR sofort.
 @FOLIEN_EINRICHTUNG@
 
@@ -159,8 +160,12 @@ Handschrift mit der Grafikkarte (optional, PaddleOCR-VL)
   viele richtige Wörter und kein zusätzlicher Unsinn. Bekannt: Das Modell schreibt manchmal das richtige Wort, wo im
   Heft ein falsch geschriebenes steht, und tiefgestellte Zeichen mit Unterstrich (v_0).
   Zeit: Der Start des Modells dauert etwa eine Minute (beim ersten Mal länger), dann im Mittel etwa 20 Sekunden je
-  Seite mit Bildinhalt (gemessen mit einer RTX 4060 Ti). Die Formeln liest dann ebenfalls die Grafikkarte, viel
-  schneller als der Prozessor (siehe "Formeln"). Scheitert das Modell an einer Seite oder braucht es länger
+  Seite mit Bildinhalt (gemessen mit einer RTX 4060 Ti). Gestartet wird einmal je Lauf: Bei mehreren Dateien bleibt
+  das Modell für alle geladen. Die Formeln liest dann ebenfalls die Grafikkarte, viel
+  schneller als der Prozessor (siehe "Formeln"), und zwar abwechselnd mit der Handschrift: Gleichzeitig bremsten sich
+  beide stark aus, und auf Seiten mit Formeln und Handschrift schwankte das Ergebnis von Lauf zu Lauf (bis Version
+  1.1.1). Gemessen an zwei Heften (30 Seiten): 12 statt 26 Minuten, Wort für Wort wie die geprüfte Fassung.
+  Scheitert das Modell an einer Seite oder braucht es länger
   als 5 Minuten, bleibt die Seite ohne PaddleOCR-VL; nach zwei Fehlschlägen liest der Lauf ohne PaddleOCR-VL weiter.
   Einrichten: grafikkarte_einrichten.cmd im Programmordner starten (Internetverbindung nötig). Das Skript legt den
   Ordner "paddle_gpu" neben dem Programm an, lädt PaddlePaddle für CUDA 12.6 mit den Bibliotheken von NVIDIA und

@@ -1545,6 +1545,7 @@ class PageImage:
     formeln: bool = False         # Folienmodus: Formeln erkennen (PP-FormulaNet, Einstellung "Formeln erkennen")
     nur_formeln: bool = False     # ... nur deswegen mit PaddleOCR (Handschrift als Vektorzeichnung neben echtem Text)
     vl: bool = False              # Folienmodus: PaddleOCR-VL liest mit (Grafikkarte; Handschrift, siehe _vl_einsetzen)
+    leicht: object = None         # Folienmodus: meldet, dass die Hauptlesung fertig ist (ihr Speicher ist frei)
 
 
 # Verkürzte Lesung: Querformat-Seiten, die PaddleOCR mitliest, brauchen nur die 400-dpi-Hauptlesung und keine
@@ -1985,6 +1986,10 @@ def ocr_page_folie(pimg, pool, threads=1, fast=False, dienst=None, small=None, r
     Lesediensten für Formeln, PaddleOCR-VL und PaddleOCR, siehe Fortschritt)."""
     report = report or (lambda *a, **k: None)
     words, weights = ocr_page(pimg, pool, threads, fast, report)
+    if pimg.leicht is not None and not pimg.kurz:
+        # Die großen Arbeitsbilder sind frei, und gelesen wird nicht noch einmal (das nur bei verkürzter Lesung): Während
+        # diese Seite auf die Lesedienste wartet, kann schon die nächste gelesen werden (_process_doc)
+        pimg.leicht()
 
     def ohne_paddle():
         if not pimg.kurz or _aborted.is_set():         # (abgebrochen: nichts mehr nachholen)
@@ -3778,7 +3783,9 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dien
     # Speicher dann tatsächlich nicht, wird sie mit halber Auflösung wiederholt (_ocr_page_low_memory).
     # Folienmodus: der PaddleOCR-Lesedienst belegt (ab seiner ersten Seite) einen festen Block, gemessen samt
     # Modellstart und größtem Seitenbild – er wird vorab abgezogen; die Bilder für PaddleOCR zählen je Seite mit.
-    avail = _available_memory()
+    # (laufen die Dienste schon seit einer früheren Datei des Laufs, zählt ihr Speicher wie bei neuen Diensten nur über
+    # dienst.speicher() – sonst zögen ihn beide Angaben ab)
+    avail = _available_memory() + (dienst.belegt() if dienst is not None else 0)
     budget = 0.5 * avail if dienst is None else max(0.5 * avail - dienst.speicher(), 0.25 * avail)
     rotations = [p.rotation for p in doc]
     lese_lage = _lesedrehung(doc, rotations, threads, log)
@@ -3810,6 +3817,11 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dien
         total_words += len(words) + len(vorlage)
     with ThreadPoolExecutor(cpu) as tess_pool, ThreadPoolExecutor(page_workers) as page_pool:
         pending = []                  # (Seite, Auftrag, Speicherbedarf)
+        # Seite -> Speicher, den sie nach ihrer Hauptlesung noch belegt (Seitenbilder), während sie auf die Lesedienste
+        # wartet (PageImage.leicht). Gezählt wurde sonst bis zum Ende der Seite die Spitze der Hauptlesung: Bei großen
+        # Seiten (Fotos, Hefte) lief dann nur eine Seite zugleich, und Prozessor und Grafikkarte warteten abwechselnd
+        # aufeinander (15 Heftseiten: 639 s, eine Seite nach der anderen).
+        leicht = {}
         planned = {}                  # Seite -> (Rasterauflösung, Speicherbedarf), einmal berechnet
         next_page = 0
         render_waits = False          # Rendern scheiterte am Speicher: erst nach der nächsten fertigen Seite neu
@@ -3847,8 +3859,8 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dien
                         need += folienmodus.bild_speicher(page.rect.width, page.rect.height)
                     planned[next_page] = dpi, need, paddle or nur_formeln, nur_formeln
                 dpi, need, paddle, nur_formeln = planned[next_page]
-                if pending and sum(m for _, _, m in pending) + need > budget:
-                    return                    # erst rendern, wenn eine laufende Seite fertig ist
+                if pending and sum(leicht.get(i, m) for i, _, m in pending) + need > budget:
+                    return                    # erst rendern, wenn eine laufende Seite fertig (oder leicht) ist
                 if need > budget:
                     log(f"  Hinweis: Seite {next_page + 1} braucht voraussichtlich {need / 2 ** 30:.1f} GB "
                         f"Arbeitsspeicher (frei: {_available_memory() / 2 ** 30:.1f} GB) – sie wird allein "
@@ -3905,6 +3917,8 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dien
                     if quer and small is not None:
                         dienst.vorstarten(bildseiten)     # Modelle laden, während diese Seite gelesen wird
                         pimg.kurz = not fast and dienst.liest()   # (ist PaddleOCR ausgefallen, gleich die volle Lesung)
+                    rest = pimg.rgb.nbytes + (small.rgb.nbytes * 2 if small is not None else 0) + 2 ** 26
+                    pimg.leicht = lambda i=next_page, rest=rest: leicht.__setitem__(i, rest)
                     job = page_pool.submit(run_page, next_page, teile, ocr_page_folie, pimg, tess_pool, threads,
                                            fast, dienst, small)
                     del small
@@ -4004,16 +4018,46 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dien
     return n, total_words
 
 
+class Lesesitzung:
+    """Die Lesedienste des Folienmodus (PaddleOCR, Formelerkennung, PaddleOCR-VL) für alle Dateien eines Laufs: Sie laden
+    ihre Modelle einmal statt für jede Datei (PaddleOCR-VL rund eine Minute) und enden mit der Sitzung. Gelesen wird wie
+    mit neuen Diensten je Datei (folienmodus.Lesedienste.neue_datei). Ohne Sitzung (Prüfwerkzeuge) beginnt jede Datei
+    mit neuen Diensten.
+
+        with Lesesitzung() as sitzung:
+            for … : process_pdf(…, sitzung=sitzung)"""
+
+    def __init__(self):
+        self.dienst = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def weiter(self):
+        """Die noch laufenden Dienste der vorigen Datei, oder None (keine, oder nach einem Abbruch beendet)."""
+        if self.dienst is not None and self.dienst.beendet:
+            self.close()
+        return self.dienst
+
+    def close(self):
+        d, self.dienst = self.dienst, None
+        if d is not None:
+            d.close()
+
+
 def process_pdf(src, dst, log=print, progress=None, cancel=None, auto_rotate=True, fast=False, folien=False,
-                activity=None, fraktur="auto", formeln=False, vl=None):
+                activity=None, fraktur="auto", formeln=False, vl=None, sitzung=None):
     """OCR für eine PDF-Datei. progress(erledigt, seiten) meldet laufend den Fortschritt in Seiten (mit
     Bruchteilen der gerade bearbeiteten Seiten, siehe Fortschritt), activity([Arbeit, …]) was gerade bearbeitet wird;
     cancel() -> True bricht ab. folien: Folienmodus (zusätzlich PaddleOCR, siehe
     folienmodus.py). fraktur: "auto" (Fraktur-Seiten erkennt die Schrifterkennung), "immer" (jede Seite
     zusätzlich mit dem Fraktur-Modell, die bessere Lesung gilt), "aus". formeln: im Folienmodus zusätzlich Formeln
     erkennen (PP-FormulaNet; lesbarer Text statt der zerlegten Lesung). vl: im Folienmodus zusätzlich PaddleOCR-VL auf
-    der Grafikkarte, wenn eingerichtet (Ordner "paddle_gpu"); None: Umgebungsvariable PDF_OCR_VL. Gibt (seiten, wörter)
-    zurück."""
+    der Grafikkarte, wenn eingerichtet (Ordner "paddle_gpu"); None: Umgebungsvariable PDF_OCR_VL. sitzung: Lesesitzung
+    eines Laufs über mehrere Dateien (die Dienste laufen danach weiter). Gibt (seiten, wörter) zurück."""
     if fraktur not in ("auto", "immer", "aus"):
         raise ValueError(f"fraktur: auto, immer oder aus, nicht {fraktur!r}")
     if not TESSERACT.exists():
@@ -4047,15 +4091,25 @@ def process_pdf(src, dst, log=print, progress=None, cancel=None, auto_rotate=Tru
             dienst = None
             if folien:
                 ok, why = folienmodus.verfuegbar()
-                free = _available_memory()
+                alt = sitzung.weiter() if sitzung is not None else None
+                # frei wie ohne laufende Dienste: Was die Dienste der Sitzung belegen, gäben sie ohne Sitzung jetzt frei
+                free = _available_memory() + (alt.belegt() if alt is not None else 0)
                 if ok and free < folienmodus.PADDLE_RESERVE:
                     # PaddleOCR braucht für eine Seite bis zu PADDLE_RESERVE – darunter verdrängte es das Programm
                     # selbst oder lagerte stark aus; also gar nicht erst starten
+                    if alt is not None:
+                        sitzung.close()
                     log(f"  Hinweis: zu wenig freier Arbeitsspeicher für PaddleOCR (frei: {free / 2 ** 30:.1f} GB, "
                         f"nötig etwa {folienmodus.PADDLE_RESERVE / 2 ** 30:.1f} GB) – gelesen wird ohne PaddleOCR. "
                         "Andere Programme schließen hilft.\n")
                 elif ok:
-                    dienst = folienmodus.Lesedienste(log, free)
+                    if alt is not None:
+                        dienst = alt
+                        dienst.neue_datei(log, free)
+                    else:
+                        dienst = folienmodus.Lesedienste(log, free)
+                        if sitzung is not None:
+                            sitzung.dienst = dienst
                     dienst.mit_formeln = formeln
                     if free < folienmodus.PADDLE_RESERVE + 2 ** 30:
                         log(f"  Hinweis: PaddleOCR braucht bis zu {folienmodus.PADDLE_RESERVE / 2 ** 30:.1f} GB "
@@ -4069,7 +4123,7 @@ def process_pdf(src, dst, log=print, progress=None, cancel=None, auto_rotate=Tru
                                               fraktur, formeln and dienst is not None, vl)
             finally:
                 cv2.setNumThreads(cv_threads)              # (_process_doc setzt sie passend zur Zahl der Seiten)
-                if dienst is not None:
+                if dienst is not None and sitzung is None:
                     dienst.close()
             t_speichern = time.perf_counter()
             # garbage=2, nicht 3: Stufe 3 legt gleiche Objekte zusammen, auch gleiche leere Seitenknoten (Teil-Export aus

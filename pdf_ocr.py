@@ -10,7 +10,7 @@ Die Oberfläche ist an macOS-Programme angelehnt (macui.py): Kopfzeile mit den A
 Darstellung (über das Zahnrad ausblendbar), unten Status, Fortschritt (nur während der Erkennung) und Details.
 """
 
-__version__ = "1.1.1"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
+__version__ = "1.1.2"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
 
 import atexit
 import base64
@@ -1292,77 +1292,80 @@ class App(tk.Tk):
         saved_n, unsaved, gespeichert, fertige = 0, [], [], []
         t0 = time.perf_counter()
         self.msgs.put(("progress", 0, total, None))
-        for iid in todo:
-            it = self.items[iid]
-            n = it["pages"] or 1
-            if self.cancel_event.is_set():
-                self.msgs.put(("item", iid, dict(status=CANCELLED, detail="")))
-                continue
-            dst = self.workdir / f"{iid}.pdf"
-            self.log(f"{it['rel']}  ({n} Seite{'n' if n != 1 else ''})\n")
-            self.msgs.put(("item", iid, dict(status=RUNNING, frac=0.0, detail="Wird erkannt · 0 %")))
-            t_file = time.perf_counter()
+        # Die Lesedienste (PaddleOCR, Formeln, PaddleOCR-VL) bleiben für alle Dateien des Laufs geladen
+        with engine.Lesesitzung() as sitzung:
+            for iid in todo:
+                it = self.items[iid]
+                n = it["pages"] or 1
+                if self.cancel_event.is_set():
+                    self.msgs.put(("item", iid, dict(status=CANCELLED, detail="")))
+                    continue
+                dst = self.workdir / f"{iid}.pdf"
+                self.log(f"{it['rel']}  ({n} Seite{'n' if n != 1 else ''})\n")
+                self.msgs.put(("item", iid, dict(status=RUNNING, frac=0.0, detail="Wird erkannt · 0 %")))
+                t_file = time.perf_counter()
 
-            def progress(page, pages, base=done_before, iid=iid):
-                # page: erledigte Seiten dieser Datei samt Bruchteilen der gerade bearbeiteten (laufend gemeldet)
-                done = base + page
-                elapsed = time.perf_counter() - t0
-                eta = elapsed / done * (total - done) if done > 0.05 * total or (done and elapsed > 20) else None
-                self.msgs.put(("progress", done, total, eta))
-                frac = page / max(pages, 1)
-                self.msgs.put(("item", iid, dict(frac=frac, detail=f"Wird erkannt · {pct(frac)}")))
+                def progress(page, pages, base=done_before, iid=iid):
+                    # page: erledigte Seiten dieser Datei samt Bruchteilen der gerade bearbeiteten (laufend gemeldet)
+                    done = base + page
+                    elapsed = time.perf_counter() - t0
+                    eta = elapsed / done * (total - done) if done > 0.05 * total or (done and elapsed > 20) else None
+                    self.msgs.put(("progress", done, total, eta))
+                    frac = page / max(pages, 1)
+                    self.msgs.put(("item", iid, dict(frac=frac, detail=f"Wird erkannt · {pct(frac)}")))
 
-            def activity(aktiv, name=str(it["rel"])):
-                self.msgs.put(("aktiv", name, aktiv))
+                def activity(aktiv, name=str(it["rel"])):
+                    self.msgs.put(("aktiv", name, aktiv))
 
-            try:
-                warnings = []
+                try:
+                    warnings = []
 
-                def file_log(msg, warnings=warnings):
-                    if "ACHTUNG" in msg:
-                        warnings.append(msg)
-                    self.log(msg)
-                pages, words = engine.process_pdf(it["src"], dst, log=file_log, progress=progress,
-                                                  activity=activity, cancel=self.cancel_event.is_set, **opts)
-                secs = time.perf_counter() - t_file
-                note = ""
-                if not words:
-                    note = "War schon durchsuchbar" if has_text(dst) else "Kein Text gefunden"
-                if warnings:                    # z.B. alte Textebene ließ sich nicht entfernen
-                    note = f"{words:,}".replace(",", ".") + " Wörter – Achtung, siehe Details"
-                saved, save_error = None, ""
-                if save is not None:            # neben dem Original speichern; scheitert das, bleibt "Exportieren"
-                    try:
-                        saved = neben_original_speichern(dst, it["src"], save)
-                    except OSError as e:
-                        save_error = e.strerror or str(e)
-                self.msgs.put(("item", iid, dict(status=DONE, detail="", result=dst, words=words, secs=secs,
-                                                 pages=pages, note=note, exported=saved is not None, saved=saved,
-                                                 save_failed=bool(save_error))))
-                self.log(f"  ✔ {note or f'{words} Wörter erkannt'} ({fmt_duration(secs)})\n")
-                if saved is not None:
-                    saved_n += 1
-                    gespeichert.append(saved)
-                    self.log(f"  Gespeichert neben dem Original: {saved}\n")
-                elif save_error:
-                    unsaved.append(str(it["rel"]))
-                    self.log(f"  ! Konnte nicht neben dem Original gespeichert werden ({save_error}) – "
-                             f"mit „Exportieren“ an einem anderen Ort speichern.\n")
-                ok += 1
-                fertige.append(iid)
-            except engine.OcrError as e:
-                cancelled = self.cancel_event.is_set()
-                self.msgs.put(("item", iid, dict(status=CANCELLED if cancelled else FAILED, detail="",
-                                                 error="" if cancelled else str(e))))
-                self.log(f"  ✘ {e}\n")
-                failed += 0 if cancelled else 1
-            except Exception as e:                       # unerwartet: Details ins Protokoll
-                self.msgs.put(("item", iid, dict(status=FAILED, detail="", error=str(e))))
-                self.log(f"  ✘ Fehler: {e}\n{traceback.format_exc()}\n")
-                failed += 1
-            done_before += n
-            self.msgs.put(("aktiv", "", []))
-            self.msgs.put(("progress", done_before, total, None))
+                    def file_log(msg, warnings=warnings):
+                        if "ACHTUNG" in msg:
+                            warnings.append(msg)
+                        self.log(msg)
+                    pages, words = engine.process_pdf(it["src"], dst, log=file_log, progress=progress,
+                                                      activity=activity, cancel=self.cancel_event.is_set,
+                                                      sitzung=sitzung, **opts)
+                    secs = time.perf_counter() - t_file
+                    note = ""
+                    if not words:
+                        note = "War schon durchsuchbar" if has_text(dst) else "Kein Text gefunden"
+                    if warnings:                    # z.B. alte Textebene ließ sich nicht entfernen
+                        note = f"{words:,}".replace(",", ".") + " Wörter – Achtung, siehe Details"
+                    saved, save_error = None, ""
+                    if save is not None:            # neben dem Original speichern; scheitert das, bleibt "Exportieren"
+                        try:
+                            saved = neben_original_speichern(dst, it["src"], save)
+                        except OSError as e:
+                            save_error = e.strerror or str(e)
+                    self.msgs.put(("item", iid, dict(status=DONE, detail="", result=dst, words=words, secs=secs,
+                                                     pages=pages, note=note, exported=saved is not None, saved=saved,
+                                                     save_failed=bool(save_error))))
+                    self.log(f"  ✔ {note or f'{words} Wörter erkannt'} ({fmt_duration(secs)})\n")
+                    if saved is not None:
+                        saved_n += 1
+                        gespeichert.append(saved)
+                        self.log(f"  Gespeichert neben dem Original: {saved}\n")
+                    elif save_error:
+                        unsaved.append(str(it["rel"]))
+                        self.log(f"  ! Konnte nicht neben dem Original gespeichert werden ({save_error}) – "
+                                 f"mit „Exportieren“ an einem anderen Ort speichern.\n")
+                    ok += 1
+                    fertige.append(iid)
+                except engine.OcrError as e:
+                    cancelled = self.cancel_event.is_set()
+                    self.msgs.put(("item", iid, dict(status=CANCELLED if cancelled else FAILED, detail="",
+                                                     error="" if cancelled else str(e))))
+                    self.log(f"  ✘ {e}\n")
+                    failed += 0 if cancelled else 1
+                except Exception as e:                       # unerwartet: Details ins Protokoll
+                    self.msgs.put(("item", iid, dict(status=FAILED, detail="", error=str(e))))
+                    self.log(f"  ✘ Fehler: {e}\n{traceback.format_exc()}\n")
+                    failed += 1
+                done_before += n
+                self.msgs.put(("aktiv", "", []))
+                self.msgs.put(("progress", done_before, total, None))
         elapsed = fmt_duration(time.perf_counter() - t0)
         saved_text = ""
         if saved_n:
@@ -1780,7 +1783,7 @@ def batch(out_dir, files, fast=False, folien=False, fraktur="auto", formeln=Fals
     ok = True
     named = [out_dir / (Path(f).stem + "_OCR.pdf") for f in files]
     targets = eindeutig(named)
-    with open(out_dir / "pdf-ocr-protokoll.txt", "a", encoding="utf-8") as log:
+    with open(out_dir / "pdf-ocr-protokoll.txt", "a", encoding="utf-8") as log, engine.Lesesitzung() as sitzung:
         log.write(f"Tesseract: {engine.TESSERACT}\nSprachdaten: {engine.TESSDATA}\n")
         for f, target, plain in zip(files, targets, named):
             log.write(f"{f}\n")
@@ -1788,7 +1791,7 @@ def batch(out_dir, files, fast=False, folien=False, fraktur="auto", formeln=Fals
                 log.write(f"  Hinweis: {plain.name} gibt es in diesem Lauf schon – Ergebnis: {target.name}\n")
             try:
                 n, w = engine.process_pdf(f, target, log=log.write, fast=fast, folien=folien, fraktur=fraktur,
-                                          formeln=formeln, vl=vl)
+                                          formeln=formeln, vl=vl, sitzung=sitzung)
                 log.write(f"  ✔ {n} Seiten, {w} Wörter\n")
             except engine.OcrError as e:
                 ok = False

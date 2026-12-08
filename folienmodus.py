@@ -40,6 +40,7 @@ entscheidet der Vergleich des Inhalts (ohne Satzzeichen und Leerzeichen, entsche
   5. sonst PaddleOCR – außer PaddleOCR ist unsicher und das Programm sicher.
 So blockiert eine falsche Lesung der einen Engine die richtige der anderen nicht."""
 import collections
+import contextlib
 import copy
 import hashlib
 import json
@@ -77,6 +78,7 @@ START_TIMEOUT = 300       # s bis der Lesedienst bereit ist (Modelle laden; beim
 PAGE_TIMEOUT = 300        # s je Seite; danach wird der Dienst beendet und die Seite ohne PaddleOCR übernommen
 VL_START_TIMEOUT = 600    # s bis PaddleOCR-VL bereit ist (Modell von 1,8 GB laden, beim ersten Mal übersetzen: ~70 s)
 VL_TIMEOUT = 300          # s je Seite für PaddleOCR-VL (gemessen 2-36 s auf einer RTX 4060 Ti)
+GPU_NACHEINANDER = True   # PaddleOCR-VL und die Formeln auf der Grafikkarte rechnen nacheinander, nicht gleichzeitig
 MAX_FAILURES = 2          # danach liest der Lauf ohne PaddleOCR weiter
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -1403,6 +1405,36 @@ def _paddle_threads(dienste=1):
     return max(2, (os.cpu_count() or 4) * 3 // 4 // dienste)
 
 
+def _arbeitsspeicher(proc):
+    """Arbeitsspeicher (Working Set), den ein laufender Prozess belegt, in Byte – 0, wenn er nicht läuft oder sich das
+    nicht feststellen lässt (nicht Windows)."""
+    if sys.platform != "win32" or proc is None or proc.poll() is not None:
+        return 0
+    import ctypes
+    from ctypes import wintypes
+
+    class Zaehler(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)    # eigene Instanz: ihre Signaturen gelten nur hier
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k32.K32GetProcessMemoryInfo.argtypes = (wintypes.HANDLE, ctypes.POINTER(Zaehler), wintypes.DWORD)
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    h = k32.OpenProcess(0x1000 | 0x0010, False, proc.pid)   # PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ
+    if not h:
+        return 0
+    try:
+        z = Zaehler()
+        z.cb = ctypes.sizeof(z)
+        return z.WorkingSetSize if k32.K32GetProcessMemoryInfo(h, ctypes.byref(z), z.cb) else 0
+    finally:
+        k32.CloseHandle(h)
+
+
 class PaddleDienst:
     """Ein PaddleOCR-Prozess. Anfragen laufen nacheinander (PaddleOCR nutzt selbst mehrere
     Kerne); eine Seite, die nicht rechtzeitig fertig wird oder den Dienst abstürzen lässt, wird ohne PaddleOCR
@@ -1421,6 +1453,7 @@ class PaddleDienst:
         self.threads = _paddle_threads()
         self.formel_aus = False                         # nach einem Fehler der Formelerkennung: nur noch Zeilen
         self.ort = "cpu"                                # wo der Dienst rechnet (für die Anzeige)
+        self.grafik = None                              # Dienste auf der Grafikkarte: gemeinsame Sperre (Lesedienste)
 
     def vorstarten(self):
         """Den Lesedienst schon jetzt im Hintergrund starten (nur beim ersten Aufruf): Seine Modelle laden dann,
@@ -1562,11 +1595,12 @@ class PaddleDienst:
                 del png
                 if not self._bereit():
                     return None
-                if beginnt:
-                    beginnt(self.ort)
-                self.proc.stdin.write(json.dumps({"formeln": str(path)}) + "\n")
-                self.proc.stdin.flush()
-                msg = self._answer(FORMEL_TIMEOUT)
+                with self.grafik or contextlib.nullcontext():     # (auf der Grafikkarte: einer nach dem anderen)
+                    if beginnt:
+                        beginnt(self.ort)
+                    self.proc.stdin.write(json.dumps({"formeln": str(path)}) + "\n")
+                    self.proc.stdin.flush()
+                    msg = self._answer(FORMEL_TIMEOUT)
                 if msg is None:
                     raise RuntimeError("keine Antwort")
                 if "fehler" in msg:
@@ -1583,6 +1617,10 @@ class PaddleDienst:
                 return None
             finally:
                 path.unlink(missing_ok=True)
+
+    def belegt(self):
+        """Arbeitsspeicher, den der laufende Dienst belegt (Byte)."""
+        return _arbeitsspeicher(self.proc)
 
     def abbrechen(self):
         """Sofort beenden (Abbruch durch den Benutzer): eine laufende Anfrage endet ohne Ergebnis, weitere
@@ -1664,11 +1702,12 @@ class VLDienst(PaddleDienst):
                     startet()
                 if not self._bereit():
                     return None
-                if beginnt:
-                    beginnt()
-                self.proc.stdin.write(json.dumps({"bild": str(path)}) + "\n")
-                self.proc.stdin.flush()
-                msg = self._answer(VL_TIMEOUT)
+                with self.grafik or contextlib.nullcontext():
+                    if beginnt:
+                        beginnt()
+                    self.proc.stdin.write(json.dumps({"bild": str(path)}) + "\n")
+                    self.proc.stdin.flush()
+                    msg = self._answer(VL_TIMEOUT)
                 if msg is None:
                     raise RuntimeError("keine Antwort")
                 if "fehler" in msg:
@@ -1738,16 +1777,13 @@ class Lesedienste:
     reichen (vorstarten). Zwei Prozesse mit je halb so vielen Threads lesen 16 Folien in 58 statt 76 s – PaddleOCR
     rechnet seine Seite nicht gleichmäßig über alle Kerne, und die Laufzeit langer Foliensätze hängt fast nur an ihm.
     Der zweite nimmt erst Seiten an, wenn er bereit ist, und scheitert er, liest der erste allein weiter. Bilder, die
-    schon gelesen wurden (Wiederholungen einer Folie), werden nicht noch einmal gelesen."""
+    schon gelesen wurden (Wiederholungen einer Folie), werden nicht noch einmal gelesen. Über mehrere Dateien eines Laufs
+    (engine.Lesesitzung) laufen die Dienste weiter, siehe neue_datei."""
 
     def __init__(self, log=print, frei_bytes=0):
         self.log = log
         self.zwei = (os.cpu_count() or 4) >= ZWEI_AB_KERNEN and frei_bytes >= 2 * PADDLE_RESERVE + ZWEI_SPEICHER
-        self.erster = PaddleDienst(log)
-        self.dienste = [self.erster]
-        self.frei = queue.Queue()                    # Dienste, die gerade nichts lesen
-        self.frei.put(self.erster)
-        self.lebend = 1
+        self._prozessordienste()
         self.lock = threading.Lock()
         self.gelesen = {}                            # Prüfsumme des Bilds -> Zeilen
         self.formeln_gelesen = {}                    # Prüfsumme des Bilds -> Formelbereiche
@@ -1755,27 +1791,70 @@ class Lesedienste:
         self.vl_dienst = None                        # PaddleOCR-VL auf der Grafikkarte (erst bei der ersten Anfrage)
         self.vl_gelesen = {}                         # Prüfsumme des Bilds -> Blöcke von PaddleOCR-VL
         self.formel_gpu = None                       # Formelerkennung auf der Grafikkarte (formeln_auf_gpu)
+        self.grafik = threading.Lock() if GPU_NACHEINANDER else None   # (je nur einer der beiden rechnet)
         self.gestartet = self.beendet = False
         self.seiten = 0                              # Seiten mit Bildinhalt (setzt die Engine, sobald sie sie kennt)
+
+    def _melde(self, msg):
+        self.log(msg)                                # (die Dienste melden so in das Protokoll der laufenden Datei)
+
+    def _prozessordienste(self):
+        """Neuer erster Lesedienst auf dem Prozessor (ohne Prozess: er startet mit der ersten Anfrage)."""
+        self.erster = PaddleDienst(self._melde)
+        self.dienste = [self.erster]
+        self.frei = queue.Queue()                    # Dienste, die gerade nichts lesen
+        self.frei.put(self.erster)
+        self.lebend = 1
+
+    def neue_datei(self, log, frei_bytes=0):
+        """Vor jeder weiteren Datei eines Laufs (engine.Lesesitzung): Die laufenden Dienste lesen mit ihren geladenen
+        Modellen weiter. Sonst wie mit neuen Diensten je Datei: Ein Dienst, der in der vorigen Datei scheiterte oder
+        danach anders weiterlief (ohne oneDNN, ohne Formeln), beginnt neu; gelesene Bilder gelten nur in ihrer Datei;
+        ob ein zweiter Dienst lohnt, entscheidet jede Datei (frei_bytes: freier Arbeitsspeicher ohne die Dienste)."""
+        alte = []
+        with self.lock:
+            self.log = log
+            self.zwei = (os.cpu_count() or 4) >= ZWEI_AB_KERNEN and frei_bytes >= 2 * PADDLE_RESERVE + ZWEI_SPEICHER
+            self.gestartet = False
+            self.seiten = 0
+            self.gelesen.clear()
+            self.formeln_gelesen.clear()
+            self.vl_gelesen.clear()
+            if any(d.failures or d.formel_aus for d in self.dienste):
+                alte += self.dienste
+                self._prozessordienste()
+            if self.vl_dienst is not None and self.vl_dienst.failures:
+                alte.append(self.vl_dienst)
+                self.vl_dienst = None
+            if self.formel_gpu is not None and (self.formel_gpu.failures or self.formel_gpu.formel_aus):
+                alte.append(self.formel_gpu)
+                self.formel_gpu = None
+        for d in alte:
+            d.close()
 
     def speicher(self):
         """Arbeitsspeicher, den die Dienste höchstens belegen (Byte)."""
         return (2 if self.zwei else 1) * PADDLE_RESERVE + (FORMEL_RESERVE if self.mit_formeln else 0)
+
+    def belegt(self):
+        """Arbeitsspeicher, den die laufenden Dienste gerade belegen (Byte)."""
+        return sum(d.belegt() for d in self._alle())
 
     def liest(self):
         """Kann noch ein Dienst lesen? (Nach zwei Fehlschlägen liest der Lauf ohne PaddleOCR weiter.)"""
         return any(d.failures < MAX_FAILURES for d in self.dienste)
 
     def vorstarten(self, seiten=0):
-        """seiten: Zahl der Seiten, die PaddleOCR voraussichtlich liest."""
+        """seiten: Zahl der Seiten, die PaddleOCR in dieser Datei voraussichtlich liest."""
         with self.lock:                              # (Seiten im Hochformat kommen über lies gleichzeitig hier an)
             if self.gestartet:
                 return
             self.gestartet = True
-            self.zwei = self.zwei and seiten >= ZWEI_AB_SEITEN
-            if self.zwei:
+            # (läuft der zweite schon seit einer früheren Datei des Laufs, liest er auch hier mit)
+            zweiter = self.zwei and seiten >= ZWEI_AB_SEITEN and len(self.dienste) == 1
+            if zweiter:
                 self.erster.threads = _paddle_threads(2)
-        if self.zwei:
+        if zweiter:
             threading.Thread(target=self._zweiter, daemon=True).start()
         self.erster.vorstarten()
 
@@ -1828,7 +1907,8 @@ class Lesedienste:
         with self.lock:
             if self.formel_gpu is not None or self.beendet:
                 return
-            self.formel_gpu = d = FormelDienstGPU(self.log)
+            self.formel_gpu = d = FormelDienstGPU(self._melde)
+            d.grafik = self.grafik
         threading.Thread(target=d._vorstart, daemon=True).start()
 
     def formeln(self, rgb, beginnt=None):
@@ -1856,7 +1936,8 @@ class Lesedienste:
             if self.beendet:
                 return None
             if self.vl_dienst is None:
-                self.vl_dienst = VLDienst(self.log)
+                self.vl_dienst = VLDienst(self._melde)
+                self.vl_dienst.grafik = self.grafik
             d = self.vl_dienst
         b = d.lies(rgb, beginnt=beginnt, startet=startet)
         if b is not None:
@@ -1876,5 +1957,9 @@ class Lesedienste:
     def close(self):
         with self.lock:
             self.beendet = True
-        for d in self._alle():
-            d.close()
+        # alle zugleich: Jeder Dienst endet nach seiner laufenden Anfrage selbst (bis zu 5 s, dann beendet)
+        enden = [threading.Thread(target=d.close) for d in self._alle()]
+        for t in enden:
+            t.start()
+        for t in enden:
+            t.join()
