@@ -75,6 +75,8 @@ ZWEI_AB_KERNEN = 8        # ... und so vielen logischen Kernen
 ZWEI_SPEICHER = 4 * 2 ** 30   # ... und wenn neben beiden Diensten so viel Arbeitsspeicher frei bleibt
 START_TIMEOUT = 300       # s bis der Lesedienst bereit ist (Modelle laden; beim ersten Mal länger)
 PAGE_TIMEOUT = 300        # s je Seite; danach wird der Dienst beendet und die Seite ohne PaddleOCR übernommen
+VL_START_TIMEOUT = 600    # s bis PaddleOCR-VL bereit ist (Modell von 1,8 GB laden, beim ersten Mal übersetzen: ~70 s)
+VL_TIMEOUT = 300          # s je Seite für PaddleOCR-VL (gemessen 2-36 s auf einer RTX 4060 Ti)
 MAX_FAILURES = 2          # danach liest der Lauf ohne PaddleOCR weiter
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -1234,6 +1236,18 @@ def formel_text(latex):
                         for z in roh.split("\n")) if z]
 
 
+def vl_zeilen(text):
+    """Text eines Blocks von PaddleOCR-VL (Markdown; Formeln in LaTeX zwischen $ bzw. $$; Tabellen in HTML) -> Zeilen
+    lesbaren Texts, Formeln wie bei PP-FormulaNet über formel_text."""
+    t = re.sub(r"</t[dh]>", " ", text or "")
+    t = re.sub(r"</tr>|<br\s*/?>", "\n", t)
+    t = re.sub(r"<[^>]+>", " ", t)
+    t = re.sub(r"\$\$(.+?)\$\$", lambda m: "\n" + "\n".join(formel_text(m.group(1))) + "\n", t, flags=re.S)
+    t = re.sub(r"\$(.+?)\$", lambda m: " " + " ".join(formel_text(m.group(1))) + " ", t, flags=re.S)
+    t = re.sub(r"[$#*|`]", " ", t)                     # Markdown-Zeichen (Überschrift, Hervorhebung, Tabelle, Code)
+    return [" ".join(z.split()) for z in t.split("\n") if z.split()]
+
+
 _STRUKTUR = re.compile(r"\\(?:[dtc]?frac|sqrt|sum|prod|i*int|oint|lim|begin|[dt]?binom|vec|overrightarrow|overleftarrow|bar|"
                        r"overline|underline|hat|widehat|tilde|widetilde|dot|overset|underset|stackrel|over|choose)(?![A-Za-z])"
                        r"|[_^](?!\s*\{?\s*\\(?:circ|prime)\b)")
@@ -1320,6 +1334,44 @@ def _leser_script():
         if c.is_file():
             return c
     return None
+
+
+def vl_python():
+    """python.exe einer Umgebung mit PaddleOCR-VL (PaddlePaddle für die Grafikkarte, paddleocr[doc-parser]), oder None."""
+    env = os.environ.get("PDF_OCR_VL_PYTHON")
+    candidates = [Path(env)] if env else []
+    candidates += [HERE / "paddle_gpu" / "Scripts" / "python.exe", HERE / "paddle_gpu" / "python.exe"]
+    return next((c for c in candidates if c.is_file()), None)
+
+
+def _vl_script():
+    for c in (HERE / "vl_leser.py", HERE / "quellcode" / "vl_leser.py"):
+        if c.is_file():
+            return c
+    return None
+
+
+def vl_verfuegbar():
+    """Kann PaddleOCR-VL mitlesen (Umgebung und Lesedienst vorhanden)? Ob die Grafikkarte es trägt, zeigt erst der Start."""
+    return vl_python() is not None and _vl_script() is not None
+
+
+def _vl_modelle():
+    """Ordner mit den Modellen von PaddleOCR-VL, oder None (dann der PaddleX-Speicher im Benutzerprofil): "modelle" in der
+    Umgebung "paddle_gpu", aufgebaut wie der PaddleX-Speicher (official_models/<Modell>). So legt
+    grafikkarte_einrichten.cmd sie an."""
+    python = vl_python()
+    if python is None:
+        return None
+    umgebung = python.parent.parent if python.parent.name.lower() == "scripts" else python.parent
+    ordner = umgebung / "modelle"
+    return ordner if (ordner / "official_models").is_dir() else None
+
+
+def nvidia_da():
+    """Hat der Rechner eine NVIDIA-Grafikkarte mit Treiber (nvidia-smi)? Nur für den Hinweis auf die Einrichtung."""
+    system = Path(os.environ.get("SystemRoot") or "C:/Windows") / "System32" / "nvidia-smi.exe"
+    return system.is_file() or shutil.which("nvidia-smi") is not None
 
 
 def _modelle():
@@ -1552,6 +1604,81 @@ class PaddleDienst:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
 
+class VLDienst(PaddleDienst):
+    """Ein PaddleOCR-VL-Prozess auf der Grafikkarte (vl_leser.py). Eine Seite, die scheitert oder nicht rechtzeitig fertig
+    wird, bleibt beim Ergebnis ohne VL; nach MAX_FAILURES Fehlschlägen liest der Lauf ohne VL weiter."""
+
+    def __init__(self, log=print):
+        super().__init__(log)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.tmp = Path(tempfile.mkdtemp(prefix="pdf-ocr-vl-"))
+
+    def _bereit(self):
+        if self.proc is not None and self.proc.poll() is None:
+            return True
+        try:
+            self._start()
+            return True
+        except (OSError, RuntimeError, ValueError) as e:
+            if self.failures < MAX_FAILURES:
+                self.log(f"  Hinweis: PaddleOCR-VL startet nicht ({e}) – der Lauf geht ohne VL weiter.\n")
+            self.failures = MAX_FAILURES
+            self._stop()
+            return False
+
+    def _start(self):
+        env = dict(os.environ, PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK="True")
+        modelle = _vl_modelle()
+        if modelle is not None:                         # von grafikkarte_einrichten.cmd geladen
+            env["PADDLE_PDX_CACHE_HOME"] = str(modelle)
+        self.proc = subprocess.Popen([str(vl_python()), "-I", "-X", "utf8", str(_vl_script())],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     env=env, creationflags=NO_WINDOW, text=True, encoding="utf-8")
+        self.answers = queue.Queue()
+        threading.Thread(target=self._read, args=(self.proc, self.answers), daemon=True).start()
+        msg = self._answer(VL_START_TIMEOUT)
+        if not msg or not msg.get("bereit"):
+            raise RuntimeError((msg or {}).get("fehler", "PaddleOCR-VL startet nicht"))
+
+    def lies(self, rgb, beginnt=None):
+        """Seitenbild (RGB) -> Blöcke [[Art, [x0, y0, x1, y1], Text], …] in Pixeln, oder None (nicht verfügbar, Fehler,
+        Zeitüberschreitung, Abbruch)."""
+        with self.lock:
+            if self.failures >= MAX_FAILURES:
+                return None
+            self.pages += 1
+            path = self.tmp / f"vl{self.pages}.png"
+            try:
+                ok, png = cv2.imencode(".png", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+                if not ok:
+                    raise ValueError("Seitenbild ließ sich nicht als PNG kodieren")
+                path.write_bytes(png.tobytes())
+                del png
+                if not self._bereit():
+                    return None
+                self.proc.stdin.write(json.dumps({"bild": str(path)}) + "\n")
+                self.proc.stdin.flush()
+                msg = self._answer(VL_TIMEOUT)
+                if msg is None:
+                    raise RuntimeError("keine Antwort")
+                if "fehler" in msg:
+                    raise RuntimeError(msg["fehler"])
+                return msg["bloecke"]
+            except (OSError, RuntimeError, ValueError, AttributeError) as e:
+                if self.failures >= MAX_FAILURES:
+                    return None
+                self.failures += 1
+                self._stop()
+                more = " – weitere Seiten ohne VL" if self.failures >= MAX_FAILURES else ""
+                self.log(f"  Hinweis: PaddleOCR-VL ({e}): Seite ohne VL gelesen{more}.\n")
+                return None
+            finally:
+                path.unlink(missing_ok=True)
+
+    def formeln(self, rgb):
+        return None
+
+
 class Lesedienste:
     """Die Lesedienste eines Laufs: einer, auf langen Foliensätzen zwei nebeneinander, wenn Kerne und Arbeitsspeicher
     reichen (vorstarten). Zwei Prozesse mit je halb so vielen Threads lesen 16 Folien in 58 statt 76 s – PaddleOCR
@@ -1571,6 +1698,8 @@ class Lesedienste:
         self.gelesen = {}                            # Prüfsumme des Bilds -> Zeilen
         self.formeln_gelesen = {}                    # Prüfsumme des Bilds -> Formelbereiche
         self.mit_formeln = False                     # liest der erste Dienst auch Formeln (mehr Arbeitsspeicher)?
+        self.vl_dienst = None                        # PaddleOCR-VL auf der Grafikkarte (erst bei der ersten Anfrage)
+        self.vl_gelesen = {}                         # Prüfsumme des Bilds -> Blöcke von PaddleOCR-VL
         self.gestartet = self.beendet = False
         self.seiten = 0                              # Seiten mit Bildinhalt (setzt die Engine, sobald sie sie kennt)
 
@@ -1650,14 +1779,31 @@ class Lesedienste:
                 self.formeln_gelesen[kennung] = f
         return f
 
+    def vl(self, rgb):
+        """Wie VLDienst.lies; der Dienst startet bei der ersten Anfrage (lädt sein Modell erst dann)."""
+        kennung = hashlib.blake2b(rgb.tobytes(), digest_size=16).digest(), rgb.shape
+        with self.lock:
+            if kennung in self.vl_gelesen:
+                return self.vl_gelesen[kennung]
+            if self.beendet:
+                return None
+            if self.vl_dienst is None:
+                self.vl_dienst = VLDienst(self.log)
+            d = self.vl_dienst
+        b = d.lies(rgb)
+        if b is not None:
+            with self.lock:
+                self.vl_gelesen[kennung] = b
+        return b
+
     def abbrechen(self):
         with self.lock:
             self.beendet = True
-        for d in list(self.dienste):
+        for d in list(self.dienste) + ([self.vl_dienst] if self.vl_dienst else []):
             d.abbrechen()
 
     def close(self):
         with self.lock:
             self.beendet = True
-        for d in list(self.dienste):
+        for d in list(self.dienste) + ([self.vl_dienst] if self.vl_dienst else []):
             d.close()

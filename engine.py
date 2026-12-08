@@ -1544,6 +1544,7 @@ class PageImage:
     kurz: bool = False            # Folienmodus: PaddleOCR liest diese Seite mit, siehe verkürzte Lesung bei STAGE1
     formeln: bool = False         # Folienmodus: Formeln erkennen (PP-FormulaNet, Einstellung "Formeln erkennen")
     nur_formeln: bool = False     # ... nur deswegen mit PaddleOCR (Handschrift als Vektorzeichnung neben echtem Text)
+    vl: bool = False              # Folienmodus: PaddleOCR-VL liest mit (Grafikkarte; Handschrift, siehe _vl_einsetzen)
 
 
 # Verkürzte Lesung: Querformat-Seiten, die PaddleOCR mitliest, brauchen nur die 400-dpi-Hauptlesung und keine
@@ -2003,12 +2004,17 @@ def ocr_page_folie(pimg, pool, threads=1, fast=False, dienst=None, small=None, r
     quer = rgb.shape[1] > rgb.shape[0]                 # Anzeige im Querformat: Folie
     tinte = has_ink(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY))
     lohnt = tinte and not pimg.nur_formeln and folienmodus.lohnt(words, quer, pimg.scale * 72)
-    if not lohnt and not (tinte and pimg.formeln):
+    mit_vl = tinte and pimg.vl and not pimg.nur_formeln
+    if not lohnt and not (tinte and pimg.formeln) and not mit_vl:
         return ohne_paddle()
     rahmen = None if img_rot else folienmodus.tinten_rahmen(rgb, px_per_pt, small.vorlage)
     formeln = _formeln_lesen(dienst, rgb, rahmen, px_per_pt, img_rot, pimg, report) if tinte and pimg.formeln else []
+    vl = _vl_lesen(dienst, rgb, rahmen, px_per_pt, img_rot, pimg, report) if mit_vl else []
+
+    def fertig(words, weights):                       # erkannte Formeln, dann Blöcke von PaddleOCR-VL einsetzen
+        return _vl_einsetzen(*_formeln_einsetzen(words, weights, formeln), vl)
     if not lohnt:
-        return _formeln_einsetzen(*ohne_paddle(), formeln)
+        return fertig(*ohne_paddle())
     report("p", 0.0, "wartet auf PaddleOCR")
     t_req, t_begin = time.perf_counter(), []
 
@@ -2020,7 +2026,7 @@ def ocr_page_folie(pimg, pool, threads=1, fast=False, dienst=None, small=None, r
     ZEITEN.add("p_warten", (t_begin[0] if t_begin else t_end) - t_req)
     ZEITEN.add("p", t_end - (t_begin[0] if t_begin else t_end))
     if lines is None:
-        return _formeln_einsetzen(*ohne_paddle(), formeln)
+        return fertig(*ohne_paddle())
     report("p", 1.0, "Lesungen abgleichen")
     paddle = folienmodus.paddle_woerter(lines, px_per_pt)
     if rahmen:
@@ -2062,7 +2068,7 @@ def ocr_page_folie(pimg, pool, threads=1, fast=False, dienst=None, small=None, r
         out = [w for w in out if w.var != PADDLE_VAR or not _abdeckungsrest(w.x0, w.y0, w.x1, w.y1, echt)]
     _fix_micro(out)
     ZEITEN.seit("abgleich", t_abgleich)
-    return _formeln_einsetzen(out, weights, formeln)
+    return fertig(out, weights)
 
 
 def _formeln_lesen(dienst, rgb, rahmen, px_per_pt, img_rot, pimg, report):
@@ -2476,6 +2482,171 @@ def _formeln_einsetzen(words, weights, formeln):
                         b = pymupdf.Rect(x0, b.y0, x0 + breit, b.y1)
                 b = zurueck((b.x0, b.y0, b.x1, b.y1))
                 out.append(Word(text, 100 * wert, b[0], b[1], b[2], b[3], rot, FORMEL_VAR, ("F", i, j), None,
+                                order + (j, k) if order is not None else None, 1))
+    return out, weights
+
+
+VL_VAR = 34                   # Variante der Wörter, die PaddleOCR-VL gelesen hat (Folienmodus mit Grafikkarte)
+# Blöcke dieser Arten ersetzen nie: Tabellen und Text in Bildern liest das Programm besser (Entwicklungssatz: Tabellen
+# 947 statt 1244 von 1299 Wörtern, Text in Diagrammen fast nichts; Simulation 2026-12-07)
+VL_OHNE = frozenset({"table", "image", "chart", "seal", "header_image", "footer_image"})
+VL_WENIGER = 0.2              # ein Block ersetzt, wenn er so viel weniger Unsinn liest (Anteil der Buchstabenwörter) ...
+VL_WENIGER_MIN = 2            # ... mindestens so viel weniger ...
+VL_GUELTIG_BLEIBT = 0.8       # ... und dabei mindestens so viele gültige Wörter wie das Programm
+VL_FORMEL = frozenset({"display_formula", "inline_formula"})   # Formelblöcke von PaddleOCR-VL (s. _vl_einsetzen)
+VL_WIEDER = re.compile(r"(.{2,40}?)\1{3,}", re.S)   # das Modell lief im Kreis (auf einer Bildschirmseite 2000 Wörter)
+# Formelschreibweise (wie test/pruefstand.formelzeichen): griechische Buchstaben, Hoch-/Tiefzeichen, Wurzel, Summe, Akzent,
+# Mal-, Vergleichs- und Pfeilzeichen – solche Wörter sind kein Unsinn, nur kein Wörterbuchwort
+_VL_FORMELZEICHEN = re.compile("[Ͱ-Ͽἀ-῿²³¹⁰-₟ᴬ-ᵪᶛ-ᶿ"
+                               "√∛∜∑∏∫∬∮∞∂∇±∓×÷·⋅∘≤≥≠≈≡∼≃≅∝→←↔⇒⇐⇔∈∉⊂⊆⊃⊇∪∩′″^_̀-ͯ⃐-⃿]")
+_VL_BEZEICHNER = re.compile(r"^[A-Za-z]{1,3}\d+(?:[-/][A-Za-z]{1,3}\d+)*$")   # "P1", "rP1-P2": Bezeichner, kein Unsinn
+
+
+def _vl_an(dienst, vl=None):
+    """Liest PaddleOCR-VL mit? Nur im Folienmodus, mit vorhandener Umgebung (Ordner "paddle_gpu", siehe
+    grafikkarte_einrichten.cmd) und wenn eingeschaltet: vl=True/False (Schalter "Handschrift mit Grafikkarte", --vl);
+    vl=None (Prüfwerkzeuge): Umgebungsvariable PDF_OCR_VL=1."""
+    if vl is None:
+        vl = os.environ.get("PDF_OCR_VL") == "1"
+    return dienst is not None and bool(vl) and folienmodus.vl_verfuegbar()
+
+
+def _vl_lesen(dienst, rgb, rahmen, px_per_pt, img_rot, pimg, report):
+    """Textblöcke der Seite von PaddleOCR-VL -> ([(Zeilen lesbaren Texts, Rechteck)] in Anzeige-Koordinaten (pt,
+    gedreht wie das Bild für PaddleOCR), Lage) – ohne die Arten VL_OHNE und ohne Blöcke, in denen das Modell im Kreis
+    lief."""
+    report("p", 0.0, "PaddleOCR-VL liest", uhr=True)
+    t0 = time.perf_counter()
+    roh = dienst.vl(rgb[rahmen[1]:rahmen[3], rahmen[0]:rahmen[2]] if rahmen else rgb)
+    ZEITEN.seit("vl", t0)
+    if not roh:
+        return []
+    ox, oy = (rahmen[0], rahmen[1]) if rahmen else (0, 0)
+    out = []
+    for art, box, text in roh:
+        if art in VL_OHNE or VL_WIEDER.search("".join(text.split())):
+            continue
+        zeilen = folienmodus.vl_zeilen(text)
+        if zeilen:
+            out.append((zeilen, pymupdf.Rect((box[0] + ox) / px_per_pt, (box[1] + oy) / px_per_pt,
+                                             (box[2] + ox) / px_per_pt, (box[3] + oy) / px_per_pt), art))
+    w0, h0 = pimg.rgb.shape[1] / pimg.scale, pimg.rgb.shape[0] / pimg.scale       # ungedreht, in pt
+    return out, (img_rot, w0, h0)
+
+
+def _vl_zusammen(ts):
+    """Trennungen am Zeilenende zusammenfügen ("Beschleunig-" + "ungsmessung"): Ihre Hälften sind kein Unsinn."""
+    out, i = [], 0
+    while i < len(ts):
+        t = ts[i]
+        if t.endswith("-") and len(t) > 2 and i + 1 < len(ts) and ts[i + 1][:1].islower():
+            out.append(t[:-1] + ts[i + 1])
+            i += 2
+        else:
+            out.append(t)
+            i += 1
+    return out
+
+
+def _vl_wortartig(t):
+    """Ein Buchstabenwort (mindestens 3 Buchstaben), nicht in Formelschreibweise"""
+    w = t.strip(".,;:()[]{}")
+    formel = bool(_VL_FORMELZEICHEN.search(w)) or (bool(w) and all(c in "=+<>-/|" for c in w))
+    return sum(c.isalpha() for c in lexicon.core_of(t)) >= 3 and not formel
+
+
+def _vl_unsinn(ts):
+    return sum(1 for t in ts if _vl_wortartig(t) and not lexicon.is_valid(t)
+               and not _VL_BEZEICHNER.match(lexicon.core_of(t)))
+
+
+def _vl_ersetzt(alt, neu):
+    """Ersetzt die Lesung von PaddleOCR-VL (Wörter neu) die des Programms im selben Block (Wörter alt, in Lesereihenfolge)?
+    Ja, wenn sie deutlich weniger Unsinn enthält – Buchstabenwörter, die kein Wort sind ("Rarhanyy"; Formelschreibweise,
+    Bezeichner wie "rP1-P2" und Trennungen am Zeilenende zählen nicht) – und dabei nicht weniger gültige Wörter liest.
+    Gedruckten Text liest das Programm fast ohne Unsinn, dort ersetzt das Modell kaum etwas; in Handschrift liest das
+    Programm viel Unsinn. Simulation auf den Seiten des Prüfstands (2026-12-07): Entwicklung 5140 -> 5221 Treffer,
+    Müll 532 -> 464 (Handschrift 207 -> 288 von 406), Regression unverändert; die frühere Regel "mehr gültige Wörter"
+    verlor Formelzeilen ("φ = φ₀ − Δφ" zählt nicht als Wort) und brachte Müll in Fließtext und Bildschirmfotos."""
+    alt, neu = _vl_zusammen(alt), _vl_zusammen(neu)
+    woerter = sum(1 for t in alt if _vl_wortartig(t))
+    gueltig_alt = sum(1 for t in alt if lexicon.is_valid(t))
+    gueltig_neu = sum(1 for t in neu if lexicon.is_valid(t))
+    return (_vl_unsinn(alt) - _vl_unsinn(neu) >= max(VL_WENIGER_MIN, VL_WENIGER * woerter)
+            and gueltig_neu >= VL_GUELTIG_BLEIBT * gueltig_alt)
+
+
+def _vl_alte_zeilen(drin):
+    """Wörter des Programms in einem Block [(Wort, Box)] -> alte Zeilen [[Mitte, [(Wort, Box), …]], …] (nach der Mitte)"""
+    hoehe = sorted(b.height for _, b in drin)[len(drin) // 2] if drin else 0
+    zeilen = []
+    for w, b in sorted(drin, key=lambda x: (x[1].y0 + x[1].y1) / 2):
+        m = (b.y0 + b.y1) / 2
+        if zeilen and abs(m - zeilen[-1][0]) <= 0.5 * hoehe:
+            zeilen[-1][1].append((w, b))
+        else:
+            zeilen.append([m, [(w, b)]])
+    return zeilen
+
+
+def _vl_einsetzen(words, weights, vl):
+    """Blöcke von PaddleOCR-VL an die Stelle der Wörter setzen, die das Programm dort gelesen hat – Textblöcke, wo das
+    Modell deutlich weniger Unsinn liest (_vl_ersetzt), also fast nur in Handschrift; Formelblöcke des Modells nur auf
+    Seiten, auf denen schon ein Textblock ersetzt wird (Handschrift), und wenn sie nicht mehr Unsinn enthalten.
+    Handschriftliche Formeln liest das Modell viel besser als PP-FormulaNet, gedruckte schlechter (Formeltest 2026-12-07:
+    Heft 35 -> 13 % Zeichenfehler, ein gedrucktes Blatt 6 -> 23 %, wenn alle Formelblöcke ersetzen). Lage der Wörter
+    wie bei den Formeln: Zeichen für Zeichen an den alten Wörtern ausgerichtet (_formel_lagen), sonst über die Zeile
+    verteilt (die Zeilen teilen sich die Höhe des Blocks)."""
+    if not vl or not vl[0]:
+        return words, weights
+    bloecke, (img_rot, w0, h0) = vl
+    shown_w, shown_h = (h0, w0) if img_rot in (90, 270) else (w0, h0)
+
+    def hin(w):                                        # Wort -> Box in Anzeige-Koordinaten
+        return pymupdf.Rect(_bbox(_rotate_pts([(w.x0, w.y0), (w.x1, w.y1)], img_rot, w0, h0))) if img_rot else \
+            pymupdf.Rect(w.x0, w.y0, w.x1, w.y1)
+
+    def zurueck(r):
+        return _bbox(_to_page([(r[0], r[1]), (r[2], r[3])], img_rot, shown_w, shown_h)) if img_rot else tuple(r)
+    rot = (-img_rot) % 360
+    def im_block(ws, rect):
+        weit = rect + (-2, -2, 2, 2)
+        return [(w, b) for w, b in ((w, hin(w)) for w in ws) if weit.contains((b.tl + b.br) / 2)]
+    plan = []                                          # erst für alle Blöcke entscheiden, dann einsetzen
+    for i, (zeilen, rect, *art) in enumerate(bloecke):
+        alt = [w.text for _, ws in _vl_alte_zeilen(im_block(words, rect))
+               for w, _ in sorted(ws, key=lambda x: x[1].x0)]          # Lesereihenfolge
+        neu = [t for z in zeilen for t in z.split()]
+        plan.append((i, zeilen, rect, art[0] if art else "", alt, neu, _vl_ersetzt(alt, neu)))
+    handschrift = any(p[6] for p in plan)
+    out = list(words)
+    for i, zeilen, rect, art, alt, neu, ja in plan:
+        if not ja and not (handschrift and art in VL_FORMEL
+                           and _vl_unsinn(_vl_zusammen(neu)) <= _vl_unsinn(_vl_zusammen(alt))):
+            continue
+        drin = im_block(out, rect)
+        alt_zeilen = _vl_alte_zeilen(drin)
+        weg = {id(w) for w, _ in drin}
+        order = min((w.order for w, _ in drin if w.order is not None), default=None)
+        out = [w for w in out if id(w) not in weg]
+        alte = [(w, b, zi) for zi, (_, ws) in enumerate(alt_zeilen) for w, b in sorted(ws, key=lambda x: x[1].x0)]
+        lagen = _formel_lagen(zeilen, alte)
+        breiten = sorted(b.width / len(n) for w, b in drin if (n := _lagezeichen(w.text)))
+        cw = FORMEL_ZEICHEN_BREIT * breiten[len(breiten) // 2] if breiten else None
+        h = rect.height / len(zeilen)
+        for j, z in enumerate(zeilen):
+            worte = z.split()
+            band = pymupdf.Rect(rect.x0, rect.y0 + j * h, rect.x1, rect.y0 + (j + 1) * h)
+            for k, (text, b) in enumerate(zip(worte, lagen[j] or _formel_zeile_verteilt(worte, band, cw))):
+                if lagen[j]:                           # wie in _formeln_einsetzen: flach, nicht über den Block hinaus
+                    hb = min(b.height, 2 * b.width / max(1, len(text)))
+                    b = pymupdf.Rect(b.x0, (b.y0 + b.y1 - hb) / 2, b.x1, (b.y0 + b.y1 + hb) / 2)
+                    if b.x0 < rect.x0 or b.x1 > rect.x1:
+                        breit = min(b.width, rect.width)
+                        x0 = min(max(b.x0, rect.x0), rect.x1 - breit)
+                        b = pymupdf.Rect(x0, b.y0, x0 + breit, b.y1)
+                b = zurueck((b.x0, b.y0, b.x1, b.y1))
+                out.append(Word(text, 90.0, b[0], b[1], b[2], b[3], rot, VL_VAR, ("V", i, j), None,
                                 order + (j, k) if order is not None else None, 1))
     return out, weights
 
@@ -3445,7 +3616,8 @@ class Stufenzeiten:
     Parallel bearbeitete Seiten werden addiert (die Summe kann daher die Wanduhrzeit übersteigen)."""
     NAMEN = (("render", "Rendern"), ("s1", "Hauptlesung"), ("osd", "Ausrichtung/Schrift"), ("s2", "Nachlese"),
              ("nach", "Nachbearbeitung"), ("bereiche", "Fraktur/Entzerren"), ("p_warten", "Warten auf PaddleOCR"),
-             ("p", "PaddleOCR"), ("formeln", "Formeln"), ("abgleich", "Abgleich"), ("vorlage", "Folienvorlage"),
+             ("p", "PaddleOCR"), ("formeln", "Formeln"), ("vl", "PaddleOCR-VL"), ("abgleich", "Abgleich"),
+             ("vorlage", "Folienvorlage"),
              ("schreiben", "Textebene"),
              ("speichern", "Speichern"))
 
@@ -3560,7 +3732,7 @@ class Fortschritt:
 
 
 def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dienst=None, activity=None,
-                 fraktur="auto", formeln=False):
+                 fraktur="auto", formeln=False, vl=None):
     """dienst: PaddleOCR-Lesedienst des Folienmodus (sonst None). progress(erledigte Seiten, Seiten) mit
     Bruchteilen laufender Seiten; activity([(Seite, Tätigkeit), …]) für die gerade bearbeiteten Seiten."""
     _aborted.clear()
@@ -3626,6 +3798,7 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dien
         bildseiten = sum(inventar.eigener_bildinhalt(p) for p in doc) if dienst is not None else 0
         if dienst is not None:
             dienst.seiten = bildseiten
+        vl_an = _vl_an(dienst, vl)
 
         def submit_more():
             nonlocal next_page, render_waits
@@ -3672,6 +3845,7 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dien
                 pimg.rotation = lese_lage[next_page]
                 pimg.fraktur_modus = fraktur
                 pimg.formeln, pimg.nur_formeln = formeln and dienst is not None, nur_formeln
+                pimg.vl = vl_an
                 pimg.gleiche = gleiche
                 if dienst is None:
                     job = page_pool.submit(run_page, next_page, ("s1", "s2"), ocr_page, pimg, tess_pool, threads,
@@ -3796,13 +3970,15 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dien
 
 
 def process_pdf(src, dst, log=print, progress=None, cancel=None, auto_rotate=True, fast=False, folien=False,
-                activity=None, fraktur="auto", formeln=False):
+                activity=None, fraktur="auto", formeln=False, vl=None):
     """OCR für eine PDF-Datei. progress(erledigt, seiten) meldet laufend den Fortschritt in Seiten (mit
     Bruchteilen der gerade bearbeiteten Seiten, siehe Fortschritt), activity([(seite, tätigkeit), …]) was gerade
     bearbeitet wird; cancel() -> True bricht ab. folien: Folienmodus (zusätzlich PaddleOCR, siehe
     folienmodus.py). fraktur: "auto" (Fraktur-Seiten erkennt die Schrifterkennung), "immer" (jede Seite
     zusätzlich mit dem Fraktur-Modell, die bessere Lesung gilt), "aus". formeln: im Folienmodus zusätzlich Formeln
-    erkennen (PP-FormulaNet; lesbarer Text statt der zerlegten Lesung). Gibt (seiten, wörter) zurück."""
+    erkennen (PP-FormulaNet; lesbarer Text statt der zerlegten Lesung). vl: im Folienmodus zusätzlich PaddleOCR-VL auf
+    der Grafikkarte, wenn eingerichtet (Ordner "paddle_gpu"); None: Umgebungsvariable PDF_OCR_VL. Gibt (seiten, wörter)
+    zurück."""
     if fraktur not in ("auto", "immer", "aus"):
         raise ValueError(f"fraktur: auto, immer oder aus, nicht {fraktur!r}")
     if not TESSERACT.exists():
@@ -3855,7 +4031,7 @@ def process_pdf(src, dst, log=print, progress=None, cancel=None, auto_rotate=Tru
             cv_threads = cv2.getNumThreads()
             try:
                 n, total_words = _process_doc(doc, progress, cancel, auto_rotate, fast, log, dienst, activity,
-                                              fraktur, formeln and dienst is not None)
+                                              fraktur, formeln and dienst is not None, vl)
             finally:
                 cv2.setNumThreads(cv_threads)              # (_process_doc setzt sie passend zur Zahl der Seiten)
                 if dienst is not None:

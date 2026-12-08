@@ -10,7 +10,7 @@ Die Oberfläche ist an macOS-Programme angelehnt (macui.py): Kopfzeile mit den A
 Darstellung (über das Zahnrad ausblendbar), unten Status, Fortschritt (nur während der Erkennung) und Details.
 """
 
-__version__ = "1.0.0"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
+__version__ = "1.1.0"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
 
 import atexit
 import base64
@@ -41,6 +41,7 @@ SETTINGS_FILE = engine.HERE / "einstellungen.json"     # liegt neben der .exe (p
 # ohne PaddleOCR bleibt der Schalter ohne Wirkung, und wer ihn abschaltet, behält das über die Einstellungsdatei.
 DEFAULTS = {"suffix": "_OCR", "fast": False, "auto_rotate": True, "open_folder": True, "folien": True,
             "fraktur": "auto", "formeln": True,                  # Formeln erkennen (im Folienmodus, PP-FormulaNet)
+            "vl": True,                                      # Handschrift mit Grafikkarte (PaddleOCR-VL, wenn eingerichtet)
             "auto_save": True,                               # Ergebnis gleich neben dem Original speichern
             "settings_open": True,                           # Einstellungen sichtbar (oder eingeklappt)
             "last_open_dir": "", "last_export_dir": "", "geometry": "",
@@ -222,6 +223,11 @@ FOLIEN_HELP = ("Liest Bilder auf Folien zusätzlich mit PaddleOCR – deutlich g
                "und Zahlen, aber etwa doppelt so langsam (Folien ohne Bildtext nicht).")
 FORMELN_HELP = ("Erkennt Formeln, auch handgeschriebene, und schreibt sie lesbar in die Textebene, z.B. "
                 "√(5² + 2²) = √29 statt zerlegter Zeichen. Nur im Folienmodus; kostet etwa 8 s je Formel.")
+VL_HELP = ("Liest Seiten mit eigenem Bildinhalt (Scans, Fotos, Bilder auf Folien) zusätzlich mit dem Modell PaddleOCR-VL "
+           "auf der NVIDIA-Grafikkarte und übernimmt dessen Text, wo er deutlich weniger Unsinn enthält – vor allem bei "
+           "Handschrift. Nur im Folienmodus; der Start dauert etwa eine Minute, dann etwa 20 s je Seite.")
+VL_FEHLT = ("Nicht eingerichtet: grafikkarte_einrichten.cmd im Programmordner starten (lädt gut 6 GB, braucht Python "
+            "3.12). Danach liest das Programm Handschrift zusätzlich mit PaddleOCR-VL auf der Grafikkarte.")
 # Hilfetexte hinter dem „ⓘ“ der Einstellungen (Hinweis beim Überfahren, Klick klappt sie unter der Einstellung auf)
 ACCURACY_INFO = f"Maximal: {ACCURACY_HELP[False]}\nSchnell: {ACCURACY_HELP[True]}"
 FRAKTUR_INFO = "\n".join(f"{name}: {FRAKTUR_HELP[k]}" for k, name in (("auto", "Auto"), ("immer", "Immer"),
@@ -271,6 +277,8 @@ class App(tk.Tk):
         self.var_folien = tk.BooleanVar(value=bool(self.settings["folien"]) and self.folien_ok)
         self.formeln_ok = self.folien_ok and folienmodus.formeln_verfuegbar()
         self.var_formeln = tk.BooleanVar(value=bool(self.settings.get("formeln", True)) and self.formeln_ok)
+        self.vl_ok = self.folien_ok and folienmodus.vl_verfuegbar()
+        self.var_vl = tk.BooleanVar(value=bool(self.settings.get("vl", True)) and self.vl_ok)
         fr = self.settings.get("fraktur")
         self.var_fraktur = tk.StringVar(value=fr if fr in FRAKTUR_HELP else "auto")
         self.var_suffix = tk.StringVar(value=self.settings["suffix"])
@@ -462,6 +470,11 @@ class App(tk.Tk):
             self._zeile(g, "folien", "Folienmodus", FOLIEN_HELP, lambda p: ui.Toggle(p, self.var_folien))
             if self.formeln_ok:             # nur mit den Formelmodellen
                 self._zeile(g, "formeln", "Formeln erkennen", FORMELN_HELP, lambda p: ui.Toggle(p, self.var_formeln))
+            if self.vl_ok:                  # nur mit der Umgebung "paddle_gpu" (grafikkarte_einrichten.cmd)
+                self._zeile(g, "vl", "Handschrift mit Grafikkarte", VL_HELP, lambda p: ui.Toggle(p, self.var_vl))
+            elif folienmodus.nvidia_da():   # Hinweis nur, wo es eine NVIDIA-Karte gibt
+                self._zeile(g, "vl", "Handschrift mit Grafikkarte", VL_FEHLT,
+                            lambda p: self._label(p, "nicht eingerichtet", 9, color=ui.TEXT3), color=ui.TEXT3)
         else:
             self._zeile(g, "folien", "Folienmodus", "Nicht eingerichtet: " + self.folien_why,
                         lambda p: self._label(p, "nicht eingerichtet", 9, color=ui.TEXT3), color=ui.TEXT3)
@@ -1190,7 +1203,7 @@ class App(tk.Tk):
         self.update_buttons()
         opts = dict(fast=bool(self.var_fast.get()), auto_rotate=bool(self.var_rotate.get()),
                     folien=bool(self.var_folien.get()), fraktur=self.var_fraktur.get(),
-                    formeln=bool(self.var_formeln.get()))
+                    formeln=bool(self.var_formeln.get()), vl=bool(self.var_vl.get()))
         save = (self.var_suffix.get() or "_OCR") if self.var_auto_save.get() else None
         threading.Thread(target=self.worker, args=(todo, opts, save), daemon=True).start()
 
@@ -1355,6 +1368,8 @@ class App(tk.Tk):
             self.settings["folien"] = bool(self.var_folien.get())
         if self.formeln_ok:
             self.settings["formeln"] = bool(self.var_formeln.get())
+        if self.vl_ok:
+            self.settings["vl"] = bool(self.var_vl.get())
         if engine.FRAKTUR_LANG:             # ohne Fraktur-Modell ebenso
             self.settings["fraktur"] = self.var_fraktur.get()
         save_settings(self.settings)
@@ -1679,9 +1694,9 @@ def eindeutig(ziele, vorhanden=False):
     return out
 
 
-def batch(out_dir, files, fast=False, folien=False, fraktur="auto", formeln=False):
-    """Ohne Fenster: PDF-OCR.exe --batch [--schnell] [--folien] [--formeln] [--fraktur=auto|immer|aus] ZIELORDNER
-    datei1.pdf …"""
+def batch(out_dir, files, fast=False, folien=False, fraktur="auto", formeln=False, vl=False):
+    """Ohne Fenster: PDF-OCR.exe --batch [--schnell] [--folien] [--formeln] [--vl] [--fraktur=auto|immer|aus]
+    ZIELORDNER datei1.pdf …"""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     ok = True
@@ -1695,7 +1710,7 @@ def batch(out_dir, files, fast=False, folien=False, fraktur="auto", formeln=Fals
                 log.write(f"  Hinweis: {plain.name} gibt es in diesem Lauf schon – Ergebnis: {target.name}\n")
             try:
                 n, w = engine.process_pdf(f, target, log=log.write, fast=fast, folien=folien, fraktur=fraktur,
-                                          formeln=formeln)
+                                          formeln=formeln, vl=vl)
                 log.write(f"  ✔ {n} Seiten, {w} Wörter\n")
             except engine.OcrError as e:
                 ok = False
@@ -1709,15 +1724,16 @@ def batch(out_dir, files, fast=False, folien=False, fraktur="auto", formeln=Fals
 def main():
     args = sys.argv[1:]
     if args[:1] == ["--batch"]:
-        fast, folien, formeln = "--schnell" in args, "--folien" in args, "--formeln" in args
+        fast, folien, formeln, vl = "--schnell" in args, "--folien" in args, "--formeln" in args, "--vl" in args
         fraktur = next((a.split("=", 1)[1] for a in args if a.startswith("--fraktur=")), "auto")
-        rest = [a for a in args[1:] if a not in ("--schnell", "--folien", "--formeln") and not a.startswith("--fraktur=")]
+        rest = [a for a in args[1:] if a not in ("--schnell", "--folien", "--formeln", "--vl")
+                and not a.startswith("--fraktur=")]
         if fraktur not in FRAKTUR_HELP:
             sys.exit(f"--fraktur: auto, immer oder aus, nicht {fraktur!r}")
         if len(rest) < 2:                 # sonst öffnete sich das Fenster und nähme den Zielordner als Eingabe
-            sys.exit("Aufruf: PDF-OCR.exe --batch [--schnell] [--folien] [--formeln] [--fraktur=auto|immer|aus] "
+            sys.exit("Aufruf: PDF-OCR.exe --batch [--schnell] [--folien] [--formeln] [--vl] [--fraktur=auto|immer|aus] "
                      "ZIELORDNER datei1.pdf …")
-        sys.exit(batch(rest[0], rest[1:], fast, folien, fraktur, formeln))
+        sys.exit(batch(rest[0], rest[1:], fast, folien, fraktur, formeln, vl))
     app = App()
     icon = engine.HERE / "pdf-ocr.ico"
     if icon.exists():

@@ -11,6 +11,8 @@ den Erkennungsmodellen aus dessen PaddleX-Speicher (%USERPROFILE%\\.paddlex, dor
 und der Visual-C++-Laufzeit. Auf dem Zielrechner ist dann nichts einzurichten und nichts aus dem Netz zu laden; der Bau
 probiert das mit dem beigelegten Python aus (leeres Benutzerprofil, kein Suchpfad, kein Netz) und bricht sonst ab.
 --ohne-paddle baut die kleine ZIP wie früher: ohne PaddleOCR, mit paddle_einrichten.cmd zum Nachrüsten.
+PaddleOCR-VL für die Grafikkarte (Schalter "Handschrift mit Grafikkarte") liegt nie bei – mit gut 6 GB wäre die ZIP zu
+groß –, sondern grafikkarte_einrichten.cmd im Programmordner richtet es auf dem Zielrechner ein (grafikkarte_versionen.txt).
 --nur-pruefwerkzeuge packt nur die Prüfwerkzeuge neu (PDF-OCR_test.zip neben dem ZIP-Ziel), ohne das Programm zu bauen.
 Die fertige ZIP prüft test\\zip_pruefung.py (entpacken, lesen wie auf einem fremden Rechner, Wort für Wort vergleichen).
 """
@@ -34,9 +36,11 @@ FRAKTUR_MODELLE = ("frak2021", "german_print", "deu_latf")   # wie engine.FRAKTU
 VERSION = re.search(r'^__version__ = "(\d+\.\d+\.\d+)"', (HERE / "pdf_ocr.py").read_text(encoding="utf-8"),
                     re.M)[1]                                  # wie pdf_ocr.__version__ (ohne es zu laden)
 NAME = "PDF-OCR"
-SOURCES = ["pdf_ocr.py", "engine.py", "folienmodus.py", "paddle_leser.py", "lexicon.py", "macui.py", "windrop.py",
-           "build_portable.py"]
+SOURCES = ["pdf_ocr.py", "engine.py", "folienmodus.py", "paddle_leser.py", "vl_leser.py", "lexicon.py", "macui.py",
+           "windrop.py", "build_portable.py"]
 EINRICHTUNG = ("paddle_einrichten.cmd", "paddle_versionen.txt")
+GRAFIKKARTE = ("grafikkarte_einrichten.cmd", "grafikkarte_versionen.txt")   # immer im Programmordner (siehe oben)
+VL_MODELLE = ("PaddleOCR-VL-1.8", "PP-DocLayoutV4")    # Modelle von PaddleOCR-VL: nicht in die ZIP (siehe oben)
 PADDLE_ENV = HERE / "paddle"                                  # PaddleOCR-Umgebung des Bau-Rechners (venv)
 # Teile der Python-Installation, die der Lesedienst nicht braucht: Pakete der Installation (die Umgebung hat eigene),
 # Selbsttests, IDLE, Tcl/Tk, der pip-Vorrat
@@ -84,6 +88,7 @@ das "ⓘ" neben jeder Einstellung erklärt sie, das Zahnrad oben rechts blendet 
     PDFs fast genauso gut, bei schlechten Scans deutlich schwächer
   - Folienmodus (@FOLIEN_KURZ@, siehe unten)
   - Formeln erkennen (im Folienmodus, anfangs eingeschaltet, siehe "Formeln")
+  - Handschrift mit Grafikkarte (im Folienmodus, nur nach Einrichtung, siehe "Handschrift mit der Grafikkarte")
   - Frakturschrift: Auto (empfohlen), Immer oder Aus (siehe "Alte Drucke in Fraktur")
   - Seiten geradestellen: schief oder quer liegende Seiten vor dem Lesen gerade stellen
   Speichern
@@ -137,6 +142,30 @@ Formeln (im Folienmodus)
   braucht oder es eilig hat, schaltet "Formeln erkennen" in den Einstellungen aus. Ohne Fenster liest das Programm
   Formeln nur mit --folien --formeln.
 
+Handschrift mit der Grafikkarte (optional, PaddleOCR-VL)
+  Für Hefte und Mitschriften: Seiten mit eigenem Bildinhalt (Scans, Fotos, Bilder auf Folien) liest zusätzlich das
+  Modell PaddleOCR-VL-1.8 (mit der Seitenaufteilung PP-DocLayoutV4) auf einer NVIDIA-Grafikkarte, Block für Block.
+  Ein Textblock des Modells ersetzt die Wörter des Programms, wenn er deutlich weniger Unsinn enthält und die
+  gültigen Wörter behält; Tabellen, Bilder, Diagramme und Blöcke, in denen sich das Modell wiederholt, bleiben beim
+  Programm, Formeln des Modells gelten nur auf Seiten, auf denen es schon Text ersetzt. Gemessen an Heftseiten:
+  Handschrift 207 -> 289 von 406 Wörtern richtig; gedruckter Text, Tabellen und Bildschirmfotos unverändert.
+  Unabhängig geprüft an vier vorher unberührten Dateien (34 Seiten, Regeln dort nicht entwickelt): von 27
+  geänderten Stellen 18 besser, 2 schlechter, 7 gleich oder unklar; an zurückgehaltenen Vorlesungsfolien gleich
+  viele richtige Wörter und kein zusätzlicher Unsinn. Bekannt: Das Modell schreibt manchmal das richtige Wort, wo im
+  Heft ein falsch geschriebenes steht, und tiefgestellte Zeichen mit Unterstrich (v_0).
+  Zeit: Der Start des Modells dauert etwa eine Minute (beim ersten Mal länger), dann im Mittel etwa 20 Sekunden je
+  Seite mit Bildinhalt (gemessen mit einer RTX 4060 Ti). Scheitert das Modell an einer Seite oder braucht es länger
+  als 5 Minuten, bleibt die Seite ohne PaddleOCR-VL; nach zwei Fehlschlägen liest der Lauf ohne PaddleOCR-VL weiter.
+  Einrichten: grafikkarte_einrichten.cmd im Programmordner starten (Internetverbindung nötig). Das Skript legt den
+  Ordner "paddle_gpu" neben dem Programm an, lädt PaddlePaddle für CUDA 12.6 mit den Bibliotheken von NVIDIA und
+  PaddleOCR (gut 4 GB, genau die getesteten Versionen aus grafikkarte_versionen.txt; PaddlePaddle vom Paketserver
+  von PaddlePaddle, alles andere von pypi.org) und die Modelle (knapp 2 GB, nach paddle_gpu\\modelle) und liest zum
+  Schluss eine Probe. Voraussetzungen: eine NVIDIA-Grafikkarte mit aktuellem Treiber und Python 3.12 (64 Bit) –
+  fehlt es, bietet das Skript an, es mit winget zu installieren. Die Einrichtung gilt nur für diesen Rechner; eine
+  abgebrochene Installation setzt das Skript beim nächsten Start fort. Danach erscheint in den Einstellungen der
+  Schalter "Handschrift mit Grafikkarte"; er ist dann eingeschaltet. Ohne Fenster: --folien --vl.
+  Entfernen: Ordner "paddle_gpu" löschen.
+
 Alte Drucke in Fraktur
   Seiten in Frakturschrift (gebrochene Schrift, etwa Drucke des 18./19. Jahrhunderts) erkennt das Programm
   selbst und liest sie mit einem eigenen Fraktur-Modell; heutige Schreibweise der Zeichen (ſ -> s, aͤ -> ä),
@@ -159,7 +188,7 @@ Hinweise
     weil das Programm nicht signiert ist: "Weitere Informationen" -> "Trotzdem ausführen".
   - Vom USB-Stick startet das Programm etwas langsamer als von der Festplatte.
 @HINWEIS_ORDNER@  - Ohne Fenster (z.B. für Skripte):
-      PDF-OCR.exe --batch [--schnell] [--folien] [--formeln] [--fraktur=auto|immer|aus] ZIELORDNER datei1.pdf datei2.pdf
+      PDF-OCR.exe --batch [--schnell] [--folien] [--formeln] [--vl] [--fraktur=auto|immer|aus] ZIELORDNER datei1.pdf …
     Ergebnisse und ein Protokoll landen im Zielordner. Gleich benannte Dateien aus verschiedenen Ordnern
     heißen dort "Name_OCR.pdf", "Name_OCR (2).pdf" usw. (ebenso beim Exportieren im Fenster).
 
@@ -174,6 +203,9 @@ Enthaltene Software und Lizenzen
   - Python (PSF-Lizenz), PyMuPDF (GNU AGPL-3.0), OpenCV (Apache-2.0), NumPy (BSD), Pillow (MIT-CMU),
     pikepdf/qpdf (MPL-2.0 / Apache-2.0), Tcl/Tk (BSD-artig)
 @FOLIEN_LIZENZ@
+  - Optional, nicht enthalten: PaddlePaddle für CUDA, PaddleOCR, PaddleX und die Modelle PaddleOCR-VL-1.8 und
+    PP-DocLayoutV4 (Apache-2.0) mit den CUDA-Bibliotheken von NVIDIA (NVIDIA-Lizenz), von grafikkarte_einrichten.cmd
+    geladen
   Der Quellcode dieses Programms liegt im Ordner "quellcode". Wegen PyMuPDF (AGPL) gilt:
   Wer das Programm weitergibt, muss den Quellcode mitgeben – er ist hier enthalten.
 """
@@ -404,7 +436,8 @@ def paddle_beilegen(app, work, bild):
     if not (basis / "python.exe").is_file() or len(kern) != 1 or not pakete.is_dir():
         sys.exit(f"PaddleOCR-Umgebung unvollständig: {PADDLE_ENV} (Python dazu: {basis})")
     speicher = Path(os.environ.get("PADDLE_PDX_CACHE_HOME") or Path.home() / ".paddlex") / "official_models"
-    modelle = sorted(p for p in speicher.iterdir() if p.is_dir()) if speicher.is_dir() else []
+    modelle = sorted(p for p in speicher.iterdir()
+                     if p.is_dir() and p.name not in VL_MODELLE) if speicher.is_dir() else []
     if not modelle:
         sys.exit(f"Keine PaddleOCR-Modelle in {speicher} – einmal eine Datei im Folienmodus lesen, dann stehen sie dort.")
 
@@ -534,6 +567,8 @@ def main():
     # PaddleOCR: fertig beigelegt – oder (--ohne-paddle) nur das Skript, das es auf dem Zielrechner einrichtet
     for f in EINRICHTUNG:
         shutil.copy2(HERE / f, app if ohne_paddle else app / "quellcode")
+    for f in GRAFIKKARTE:
+        shutil.copy2(HERE / f, app)
     teile, werte = (OHNE_PADDLE, {}) if ohne_paddle else (MIT_PADDLE, paddle_beilegen(app, work, probe))
     liesmich = README
     for platzhalter, text in teile.items():
