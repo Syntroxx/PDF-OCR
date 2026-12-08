@@ -8,7 +8,9 @@ Seite. Protokoll über stdin/stdout, je Zeile ein JSON-Objekt:
   Anfrage  {"formeln": "C:/…/seite.png"}   (Formelerkennung; deren Modelle lädt erst die erste solche Anfrage)
   Antwort  {"formeln": [[LaTeX, Wert des Formelbereichs, [x0, y0, x1, y1]], …]}  (Pixel) oder {"fehler": "…"}
 Vor der ersten Anfrage meldet der Dienst {"bereit": true}. Ausgaben der Bibliotheken gehen nach stderr.
-Aufruf mit "nativ": ohne oneDNN (viel langsamer, nur als Rückfall, siehe folienmodus.PaddleDienst)."""
+Aufruf mit "nativ": ohne oneDNN (viel langsamer, nur als Rückfall, siehe folienmodus.PaddleDienst).
+Aufruf mit "gpu" (in der Umgebung paddle_gpu, siehe folienmodus.FormelDienstGPU): nur Formeln, auf der Grafikkarte –
+dieselben Modelle und Schritte; der Dienst lädt sie dann gleich beim Start und liest keine Zeilen."""
 import json
 import os
 import sys
@@ -22,6 +24,9 @@ DET_BOX_THRESH = 0.5        # Mindestwert einer erkannten Textzeile (PaddleOCR: 
 LAYOUT_MODELL = "PP-DocLayout_plus-L"      # findet Formelbereiche auf der Seite
 FORMEL_MODELL = "PP-FormulaNet_plus-L"     # liest sie als LaTeX (auch Handschrift; -M liest Ziffern und Hochzahlen öfter falsch)
 FORMEL_MIN = 0.5            # Mindestwert eines Formelbereichs der Layout-Erkennung
+GPU = "gpu" in sys.argv[1:]
+GERAET = dict(device="gpu:0") if GPU else {}
+formel_modelle = None
 
 
 def send(obj):
@@ -37,7 +42,7 @@ try:
     # hielte je Seitenformat Rechenpuffer fest (Spitze 6,0 statt 3,7 GB) und bringt hier keine Zeit.
     import paddle.inference as paddle_inference
 
-    if "nativ" not in sys.argv[1:]:
+    if "nativ" not in sys.argv[1:] and not GPU:
         create_predictor = paddle_inference.create_predictor
 
         def ohne_platzierung(config):
@@ -48,14 +53,20 @@ try:
     # text_det_box_thresh 0,5 statt 0,6: Auf schief oder gebogen fotografierten Buchseiten erreichen lange Zeilen die 0,6 nicht und
     # fehlten ganz (Lehrbuchseite: 59 -> 70 Zeilen, 621 sicher gelesene Zeichen mehr); tiefer (0,4) entstehen aus gebogenen Stellen
     # Kästen über mehrere Zeilen mit Unsinn.
-    ocr = PaddleOCR(lang="de", use_doc_orientation_classify=False, use_doc_unwarping=False,
-                    use_textline_orientation=False, enable_mkldnn="nativ" not in sys.argv[1:], mkldnn_cache_capacity=1,
-                    text_det_box_thresh=DET_BOX_THRESH)
+    ocr = None if GPU else PaddleOCR(
+        lang="de", use_doc_orientation_classify=False, use_doc_unwarping=False, use_textline_orientation=False,
+        enable_mkldnn="nativ" not in sys.argv[1:], mkldnn_cache_capacity=1, text_det_box_thresh=DET_BOX_THRESH)
+    if GPU:
+        import paddle
+        if not paddle.device.is_compiled_with_cuda() or paddle.device.cuda.device_count() < 1:
+            raise RuntimeError("keine nutzbare NVIDIA-Grafikkarte")
+        from paddleocr import FormulaRecognition, LayoutDetection
+        formel_modelle = (LayoutDetection(model_name=LAYOUT_MODELL, **GERAET),
+                          FormulaRecognition(model_name=FORMEL_MODELL, **GERAET))
 except Exception as e:                                  # noqa: BLE001
     send({"fehler": f"PaddleOCR nicht verfügbar: {e}"})
     sys.exit(1)
 send({"bereit": True})
-formel_modelle = None
 
 
 def formeln(pfad):
@@ -65,7 +76,8 @@ def formeln(pfad):
     import numpy as np
     if formel_modelle is None:
         from paddleocr import FormulaRecognition, LayoutDetection
-        formel_modelle = (LayoutDetection(model_name=LAYOUT_MODELL), FormulaRecognition(model_name=FORMEL_MODELL))
+        formel_modelle = (LayoutDetection(model_name=LAYOUT_MODELL, **GERAET),
+                          FormulaRecognition(model_name=FORMEL_MODELL, **GERAET))
     lay, rec = formel_modelle
     with open(pfad, "rb") as f:                        # (Pfade mit Umlauten: cv2.imread scheitert dort unter Windows)
         bild = cv2.imdecode(np.frombuffer(f.read(), np.uint8), cv2.IMREAD_COLOR)

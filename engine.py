@@ -1981,7 +1981,8 @@ def ocr_page_folie(pimg, pool, threads=1, fast=False, dienst=None, small=None, r
     beide Lesungen werden Wort für Wort abgeglichen (folienmodus.abgleich).
     Eine Seite ohne Bildinhalt, ohne Antwort von PaddleOCR oder mit Fehler bleibt beim Ergebnis von ocr_page; war diese
     Lesung verkürzt (pimg.kurz), weil PaddleOCR mitlesen sollte, wird die volle nachgeholt.
-    report: Fortschrittsmeldung (Teile "s1", "s2" wie ocr_page, dann "p": Warten auf und Lesen mit PaddleOCR)."""
+    report: Fortschrittsmeldung (Teile "s1", "s2" wie ocr_page, dann "f", "v", "p": Warten auf und Lesen mit den
+    Lesediensten für Formeln, PaddleOCR-VL und PaddleOCR, siehe Fortschritt)."""
     report = report or (lambda *a, **k: None)
     words, weights = ocr_page(pimg, pool, threads, fast, report)
 
@@ -2075,9 +2076,10 @@ def _formeln_lesen(dienst, rgb, rahmen, px_per_pt, img_rot, pimg, report):
     """Formelbereiche der Seite (PaddleOCR: PP-DocLayout findet sie, PP-FormulaNet liest sie als LaTeX) -> (Formeln
     [(Zeilen lesbaren Texts, Rechteck, Wert, flach)] in Anzeige-Koordinaten (pt, gedreht wie das Bild für PaddleOCR),
     Lage)."""
-    report("p", 0.0, "Formeln lesen", uhr=True)
+    report("f", 0.0, "wartet auf die Formelerkennung")
     t0 = time.perf_counter()
-    roh = dienst.formeln(rgb[rahmen[1]:rahmen[3], rahmen[0]:rahmen[2]] if rahmen else rgb)
+    roh = dienst.formeln(rgb[rahmen[1]:rahmen[3], rahmen[0]:rahmen[2]] if rahmen else rgb,
+                         beginnt=lambda ort: report("f", 0.0, "Formeln lesen", uhr=True, ort=ort))
     ZEITEN.seit("formeln", t0)
     if not roh:
         return []
@@ -2502,6 +2504,10 @@ _VL_FORMELZEICHEN = re.compile("[Ͱ-Ͽἀ-῿²³¹⁰-₟ᴬ-ᵪᶛ-ᶿ"
 _VL_BEZEICHNER = re.compile(r"^[A-Za-z]{1,3}\d+(?:[-/][A-Za-z]{1,3}\d+)*$")   # "P1", "rP1-P2": Bezeichner, kein Unsinn
 
 
+FORMELN_GPU = True            # liest die Grafikkarte mit (_vl_an), liest sie auch die Formeln (folienmodus.FormelDienstGPU):
+                              # dieselben Modelle, ein eigener Prozess statt hinter den Zeilen im Lesedienst des Prozessors
+
+
 def _vl_an(dienst, vl=None):
     """Liest PaddleOCR-VL mit? Nur im Folienmodus, mit vorhandener Umgebung (Ordner "paddle_gpu", siehe
     grafikkarte_einrichten.cmd) und wenn eingeschaltet: vl=True/False (Schalter "Handschrift mit Grafikkarte", --vl);
@@ -2515,9 +2521,11 @@ def _vl_lesen(dienst, rgb, rahmen, px_per_pt, img_rot, pimg, report):
     """Textblöcke der Seite von PaddleOCR-VL -> ([(Zeilen lesbaren Texts, Rechteck)] in Anzeige-Koordinaten (pt,
     gedreht wie das Bild für PaddleOCR), Lage) – ohne die Arten VL_OHNE und ohne Blöcke, in denen das Modell im Kreis
     lief."""
-    report("p", 0.0, "PaddleOCR-VL liest", uhr=True)
+    report("v", 0.0, "wartet auf die Grafikkarte")
     t0 = time.perf_counter()
-    roh = dienst.vl(rgb[rahmen[1]:rahmen[3], rahmen[0]:rahmen[2]] if rahmen else rgb)
+    roh = dienst.vl(rgb[rahmen[1]:rahmen[3], rahmen[0]:rahmen[2]] if rahmen else rgb,
+                    beginnt=lambda: report("v", 0.0, "PaddleOCR-VL liest", uhr=True, ort="gpu"),
+                    startet=lambda: report("v", 0.0, "PaddleOCR-VL startet (lädt sein Modell)", ort="gpu"))
     ZEITEN.seit("vl", t0)
     if not roh:
         return []
@@ -3650,16 +3658,27 @@ class Stufenzeiten:
 ZEITEN = Stufenzeiten()       # für das gerade bearbeitete Dokument (process_pdf setzt es zurück)
 
 
+Arbeit = collections.namedtuple("Arbeit", "seite text anteil ort")
+Arbeit.__doc__ = """Eine Seite in Arbeit (Fortschritt.stand): Seitennummer ab 1, Tätigkeit, Anteil der Seite 0..1, ort: "cpu"
+(Prozessor), "gpu" (Grafikkarte) oder "warten" (wartet auf einen Lesedienst)."""
+
+
 class Fortschritt:
     """Fortschritt der Seiten eines Laufs – von den Seiten-Threads gemeldet (melde), vom Hauptthread gelesen
-    (stand). Eine Seite besteht aus Teilen: "s1" Hauptlesung, "s2" Nachlese und Prüfung, im Folienmodus "p"
-    PaddleOCR. Wie lange ein Teil dauert, wird aus den fertigen Teilen dieses Laufs gemittelt (bis dahin aus
-    Messwerten, ERWARTET); der Anteil einer Seite ist die erwartete Dauer der fertigen Teile plus der Anteil des
-    laufenden Teils, geteilt durch die erwartete Dauer aller Teile. Innerhalb eines Teils zählen die fertigen
-    Arbeitsschritte (Lesarten, Nachlese-Aufträge); PaddleOCR meldet keine Zwischenstände – dort zählt die
-    Lesezeit im Verhältnis zur erwarteten Dauer (Wartezeit auf andere Seiten nicht). Der Anteil steigt nur."""
-    ERWARTET = {"s1": 3.0, "s2": 2.0, "p": 5.0}       # s je Teil (Folie bzw. A4-Seite, mittlerer Rechner)
-    TEXT = {"s1": "Hauptlesung", "s2": "Nachlese", "p": "PaddleOCR"}
+    (stand). Eine Seite besteht aus Teilen: "s1" Hauptlesung, "s2" Nachlese und Prüfung, im Folienmodus dazu die
+    Lesedienste "f" Formeln, "v" PaddleOCR-VL (Grafikkarte) und "p" PaddleOCR – in dieser Reihenfolge; welche davon
+    kommen, steht beim Beginn der Seite fest (beginne). Ein Teil, der dann doch entfällt (kein Text auf der Seite,
+    PaddleOCR lohnt nicht), wird übersprungen, und die Seite springt vor. Wie lange ein Teil dauert, wird aus den
+    fertigen Teilen dieses Laufs gemittelt (bis dahin aus Messwerten, ERWARTET); der Anteil einer Seite ist die
+    erwartete Dauer der fertigen Teile plus der Anteil des laufenden Teils, geteilt durch die erwartete Dauer aller
+    Teile. Innerhalb von "s1" und "s2" zählen die fertigen Arbeitsschritte (Lesarten, Nachlese-Aufträge); die
+    Lesedienste melden keine Zwischenstände – dort zählt die Lesezeit (ab "uhr", nicht das Warten auf andere Seiten)
+    im Verhältnis zur erwarteten Dauer. Der Anteil steigt nur, und eine Seite erreicht 100 % erst, wenn sie fertig ist.
+    Früher kannte die Seite die Dienste nicht vorab (Hochformat) und zählte alle drei als einen Teil, dessen Uhr bei
+    jedem Dienst neu anlief: Seiten standen dann während Formeln, VL und PaddleOCR bei 99 %."""
+    ERWARTET = {"s1": 3.0, "s2": 2.0, "f": 8.0, "v": 20.0, "p": 5.0}   # s je Teil (A4-Seite, mittlerer Rechner)
+    TEXT = {"s1": "Hauptlesung", "s2": "Nachlese", "f": "Formeln", "v": "PaddleOCR-VL", "p": "PaddleOCR"}
+    DIENSTE = ("f", "v", "p")         # Teile in einem Lesedienst: ihre Dauer zählt erst, wenn er die Seite liest
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -3675,27 +3694,36 @@ class Fortschritt:
         with self.lock:
             self.seiten[i] = dict(teile=list(teile), erw={t: self._erwartung(t) for t in teile}, teil=teile[0],
                                   anteil=0.0, text=self.TEXT[teile[0]], start=now, uhr=False, hoch=0.0,
-                                  beginn=now, paddle=False)
+                                  beginn=now, paddle=False, ort="cpu")
 
     def fuer(self, i):
-        """Meldefunktion einer Seite: report(teil, anteil, text=None, uhr=False)."""
-        return lambda teil, anteil=0.0, text=None, uhr=False: self.melde(i, teil, anteil, text, uhr)
+        """Meldefunktion einer Seite: report(teil, anteil, text=None, uhr=False, ort=None)."""
+        return lambda teil, anteil=0.0, text=None, uhr=False, ort=None: self.melde(i, teil, anteil, text, uhr, ort)
 
-    def melde(self, i, teil, anteil=0.0, text=None, uhr=False):
+    def _messen(self, s, now):
+        if s["teil"] not in self.DIENSTE or s["uhr"]:   # (nie gelesen, etwa aus dem Zwischenspeicher: zählt nicht)
+            self.dauer[s["teil"]].append(now - s["start"])
+
+    def melde(self, i, teil, anteil=0.0, text=None, uhr=False, ort=None):
+        """uhr=True: ab jetzt liest ein Lesedienst diese Seite (vorher wartet sie auf ihn); ort: "cpu" oder "gpu"."""
         now = time.monotonic()
         with self.lock:
             s = self.seiten.get(i)
             if s is None:
                 return
             if teil != s["teil"]:
-                if s["teil"] != "p" or s["uhr"]:
-                    self.dauer[s["teil"]].append(now - s["start"])
-                if teil not in s["teile"]:                 # (im Folienmodus erst nach der Erkennung bekannt)
-                    s["teile"].append(teil)
+                self._messen(s, now)
+                if teil not in s["teile"]:                 # (nicht vorab angekündigt: hinter dem laufenden Teil)
+                    s["teile"].insert(s["teile"].index(s["teil"]) + 1, teil)
                     s["erw"][teil] = self._erwartung(teil)
-                s.update(teil=teil, start=now, anteil=0.0, uhr=False)
-            if uhr:                                        # ab jetzt läuft die Zeit (PaddleOCR liest diese Seite)
-                s.update(start=now, uhr=True, paddle=True)
+                # (übersprungene Teile davor zählen in stand als erledigt; zurück zu "s1" – volle Lesung nach einem
+                # Fehler des Dienstes – senkt den Anteil nicht: er steigt nur)
+                s.update(teil=teil, start=now, anteil=0.0, uhr=False,
+                         ort="warten" if teil in self.DIENSTE else "cpu")
+            if uhr:                                        # ab jetzt läuft die Zeit (der Dienst liest diese Seite)
+                s.update(start=now, uhr=True, paddle=True, ort=ort or "cpu")
+            elif ort:                                      # (etwa: der Dienst startet erst)
+                s["ort"] = ort
             s["anteil"] = max(s["anteil"], min(anteil, 1.0))
             s["text"] = text or self.TEXT[teil]
 
@@ -3706,12 +3734,11 @@ class Fortschritt:
             s = self.seiten.pop(i, None)
             if s is None:
                 return None
-            if s["teil"] != "p" or s["uhr"]:
-                self.dauer[s["teil"]].append(now - s["start"])
+            self._messen(s, now)
             return now - s["beginn"], s["paddle"]
 
     def stand(self):
-        """-> (Summe der Anteile aller laufenden Seiten, [(Seitennummer ab 1, Tätigkeit), …])"""
+        """-> (Summe der Anteile aller laufenden Seiten, [Arbeit, …] nach Seiten geordnet)"""
         now = time.monotonic()
         with self.lock:
             total, aktiv = 0.0, []
@@ -3727,14 +3754,14 @@ class Fortschritt:
                 frac = (sum(erw[t] for t in teile[:k]) + erw[s["teil"]] * anteil) / sum(erw[t] for t in teile)
                 s["hoch"] = max(s["hoch"], min(frac, 0.99))
                 total += s["hoch"]
-                aktiv.append((i + 1, text))
+                aktiv.append(Arbeit(i + 1, text, s["hoch"], s["ort"]))
             return total, aktiv
 
 
 def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dienst=None, activity=None,
                  fraktur="auto", formeln=False, vl=None):
     """dienst: PaddleOCR-Lesedienst des Folienmodus (sonst None). progress(erledigte Seiten, Seiten) mit
-    Bruchteilen laufender Seiten; activity([(Seite, Tätigkeit), …]) für die gerade bearbeiteten Seiten."""
+    Bruchteilen laufender Seiten; activity([Arbeit, …]) für die gerade bearbeiteten Seiten."""
     _aborted.clear()
     threading.Thread(target=lexicon.available, daemon=True).start()   # lädt die Wortlisten neben der ersten Seite
     n = len(doc)
@@ -3799,6 +3826,8 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dien
         if dienst is not None:
             dienst.seiten = bildseiten
         vl_an = _vl_an(dienst, vl)
+        if formeln and vl_an and FORMELN_GPU:
+            dienst.formeln_auf_gpu()           # Start im Hintergrund, während die ersten Seiten gelesen werden
 
         def submit_more():
             nonlocal next_page, render_waits
@@ -3864,9 +3893,15 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dien
                             if not _out_of_memory(e):
                                 raise
                             _release(e)               # Seite dann ohne PaddleOCR
-                    # Folien (Anzeige im Querformat) liest PaddleOCR immer mit – das zählt von Anfang an mit
+                    # Die Lesedienste zählen von Anfang an mit, in ihrer Reihenfolge in ocr_page_folie (Formeln,
+                    # PaddleOCR-VL, PaddleOCR) – sonst sähe die Seite schon nach der Nachlese fertig aus. Entfällt einer
+                    # (keine Tinte; im Hochformat lohnt PaddleOCR oft nicht), springt die Seite vor.
                     quer = (page.rect.width > page.rect.height) != (lese_lage[next_page] % 180 == 90)
-                    teile = ("s1", "s2", "p") if quer and small is not None else ("s1", "s2")
+                    teile = ("s1", "s2")
+                    if small is not None:
+                        teile += (("f",) if pimg.formeln else ()) + (("v",) if pimg.vl and not nur_formeln else ()) \
+                            + (("p",) if not nur_formeln else ())
+                    # Folien (Anzeige im Querformat) liest PaddleOCR immer mit
                     if quer and small is not None:
                         dienst.vorstarten(bildseiten)     # Modelle laden, während diese Seite gelesen wird
                         pimg.kurz = not fast and dienst.liest()   # (ist PaddleOCR ausgefallen, gleich die volle Lesung)
@@ -3972,8 +4007,8 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dien
 def process_pdf(src, dst, log=print, progress=None, cancel=None, auto_rotate=True, fast=False, folien=False,
                 activity=None, fraktur="auto", formeln=False, vl=None):
     """OCR für eine PDF-Datei. progress(erledigt, seiten) meldet laufend den Fortschritt in Seiten (mit
-    Bruchteilen der gerade bearbeiteten Seiten, siehe Fortschritt), activity([(seite, tätigkeit), …]) was gerade
-    bearbeitet wird; cancel() -> True bricht ab. folien: Folienmodus (zusätzlich PaddleOCR, siehe
+    Bruchteilen der gerade bearbeiteten Seiten, siehe Fortschritt), activity([Arbeit, …]) was gerade bearbeitet wird;
+    cancel() -> True bricht ab. folien: Folienmodus (zusätzlich PaddleOCR, siehe
     folienmodus.py). fraktur: "auto" (Fraktur-Seiten erkennt die Schrifterkennung), "immer" (jede Seite
     zusätzlich mit dem Fraktur-Modell, die bessere Lesung gilt), "aus". formeln: im Folienmodus zusätzlich Formeln
     erkennen (PP-FormulaNet; lesbarer Text statt der zerlegten Lesung). vl: im Folienmodus zusätzlich PaddleOCR-VL auf

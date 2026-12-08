@@ -10,7 +10,7 @@ Die Oberfläche ist an macOS-Programme angelehnt (macui.py): Kopfzeile mit den A
 Darstellung (über das Zahnrad ausblendbar), unten Status, Fortschritt (nur während der Erkennung) und Details.
 """
 
-__version__ = "1.1.0"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
+__version__ = "1.1.1"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
 
 import atexit
 import base64
@@ -225,7 +225,8 @@ FORMELN_HELP = ("Erkennt Formeln, auch handgeschriebene, und schreibt sie lesbar
                 "√(5² + 2²) = √29 statt zerlegter Zeichen. Nur im Folienmodus; kostet etwa 8 s je Formel.")
 VL_HELP = ("Liest Seiten mit eigenem Bildinhalt (Scans, Fotos, Bilder auf Folien) zusätzlich mit dem Modell PaddleOCR-VL "
            "auf der NVIDIA-Grafikkarte und übernimmt dessen Text, wo er deutlich weniger Unsinn enthält – vor allem bei "
-           "Handschrift. Nur im Folienmodus; der Start dauert etwa eine Minute, dann etwa 20 s je Seite.")
+           "Handschrift. Die Formeln liest dann ebenfalls die Grafikkarte – mit denselben Modellen, aber viel schneller. "
+           "Nur im Folienmodus; der Start dauert etwa eine Minute, dann etwa 20 s je Seite.")
 VL_FEHLT = ("Nicht eingerichtet: grafikkarte_einrichten.cmd im Programmordner starten (lädt gut 6 GB, braucht Python "
             "3.12). Danach liest das Programm Handschrift zusätzlich mit PaddleOCR-VL auf der Grafikkarte.")
 # Hilfetexte hinter dem „ⓘ“ der Einstellungen (Hinweis beim Überfahren, Klick klappt sie unter der Einstellung auf)
@@ -247,6 +248,49 @@ DESIGN_HELP = ("Auto folgt der Einstellung von Windows (helle oder dunkle Apps);
 UNTERTITEL = "Macht PDFs durchsuchbar und kopierbar – das Original bleibt unverändert."
 EINZUG = "   "                  # Abstand der Spalte „Status“ zu den rechtsbündigen Seitenzahlen davor
 RING_MS = 350                   # so lange läuft der Fortschrittsring einem neu gemeldeten Stand nach
+DETAILS_HOEHE = 200             # Höhe der aufgeklappten Details (px bei 100 %)
+DETAILS_LEER = "Hier steht während der Erkennung, was jede Seite gerade tut."
+
+
+class Arbeitsliste(tk.Canvas):
+    """Was die Seiten gerade tun (in den Details): je Seite eine Zeile mit kleinem Balken (wie weit die Seite ist) und
+    der Tätigkeit; Seiten, die auf einen Lesedienst warten, stehen grau. Ohne laufende Seiten ein erklärender Satz."""
+
+    def __init__(self, parent, bg, width):
+        super().__init__(parent, width=width, height=1, highlightthickness=0, bd=0, bg=bg)
+        self.aktiv = []
+        self.bind("<Configure>", lambda e: self._zeichne())
+
+    def zeige(self, aktiv):
+        self.aktiv = list(aktiv)
+        self._zeichne()
+
+    def _zeichne(self):
+        self.delete("all")
+        w, h, P = self.winfo_width(), self.winfo_height(), ui.px
+        if w < 40:
+            return
+        fnt, zeile = ui.font(9), P(20)
+        if not self.aktiv:
+            self.create_text(0, P(2), anchor="nw", text=DETAILS_LEER, font=fnt, fill=ui.TEXT3, width=w - P(4))
+            return
+        platz = max(1, h // zeile)
+        zeigen = self.aktiv if len(self.aktiv) <= platz else self.aktiv[:platz - 1]
+        spalte, bw, bh = ui.breite("Seite 888", fnt) + P(8), P(46), P(4)
+        for k, a in enumerate(zeigen):
+            cy, wartet = k * zeile + zeile // 2, a.ort == "warten"
+            self.create_text(0, cy, anchor="w", text=f"Seite {a.seite}", font=fnt, fill=ui.TEXT)
+            self.create_rectangle(spalte, cy - bh // 2, spalte + bw, cy + bh - bh // 2, fill=ui.TRACK, outline="")
+            if round(bw * a.anteil):
+                self.create_rectangle(spalte, cy - bh // 2, spalte + round(bw * a.anteil), cy + bh - bh // 2,
+                                      fill=ui.blend(ui.TRACK, ui.ACCENT, 0.45) if wartet else ui.ACCENT, outline="")
+            x = spalte + bw + P(10)
+            self.create_text(x, cy, anchor="w", text=ui.kuerzen(a.text, fnt, w - x - P(4)), font=fnt,
+                             fill=ui.TEXT3 if wartet else ui.TEXT2)
+        if len(zeigen) < len(self.aktiv):
+            rest = len(self.aktiv) - len(zeigen)
+            self.create_text(0, len(zeigen) * zeile + zeile // 2, anchor="w", font=fnt, fill=ui.TEXT3,
+                             text=f"… und {rest} weitere Seite{'n' if rest != 1 else ''}")
 
 
 class App(tk.Tk):
@@ -370,15 +414,34 @@ class App(tk.Tk):
         # Fußzeile (vor dem Inhalt einpacken, damit sie beim Verkleinern sichtbar bleibt) ----
         self.foot = foot = tk.Frame(self, bg=ui.BG)
         foot.pack(side="bottom", fill="x", padx=P(24), pady=(P(12), P(16)))
+        # Details: links, was die Seiten gerade tun – darüber „Grafikkarte liest“, solange sie rechnet –, rechts das Protokoll
         self.logcard = ui.Card(foot, pad=12)
-        self.log_scroll = ttk.Scrollbar(self.logcard.body, orient="vertical", style="Mac.Vertical.TScrollbar")
-        self.text = tk.Text(self.logcard.body, wrap="word", font=ui.font(9), relief="flat", spacing1=ui.px(1),
+        unten = self.logcard.body
+        links = tk.Frame(unten, bg=ui.CARD)
+        links.pack(side="left", fill="y")
+        kopf = tk.Frame(links, bg=ui.CARD)
+        kopf.pack(fill="x", pady=(0, P(4)))
+        self._label(kopf, "Gerade in Arbeit", 8, "bold", color=ui.TEXT2).pack(side="left")
+        self.gpu_lbl = self._label(kopf, "Grafikkarte liest", 8, "bold", color=ui.ACCENT)     # nur, solange sie rechnet
+        self.arbeit = Arbeitsliste(links, bg=ui.CARD, width=P(410))
+        self.arbeit.pack(fill="both", expand=True)
+        tk.Frame(unten, bg=ui.SEPARATOR, width=max(1, P(1))).pack(side="left", fill="y", padx=P(12))
+        rechts = tk.Frame(unten, bg=ui.CARD)
+        rechts.pack(side="left", fill="both", expand=True)
+        self._label(rechts, "Protokoll", 8, "bold", color=ui.TEXT2, anchor="w").pack(fill="x", pady=(0, P(4)))
+        self.log_scroll = ttk.Scrollbar(rechts, orient="vertical", style="Mac.Vertical.TScrollbar")
+        self.text = tk.Text(rechts, wrap="word", font=ui.font(9), relief="flat", spacing1=ui.px(1),
                             bd=0, bg=ui.CARD, fg=ui.TEXT2, highlightthickness=0, height=1, insertbackground=ui.TEXT,
                             selectbackground=ui.SELECT, selectforeground=ui.TEXT, inactiveselectbackground=ui.SELECT,
                             state="disabled", yscrollcommand=self._log_scroll)
         self.log_scroll.configure(command=self.text.yview)
         self.text.pack(side="left", fill="both", expand=True)
-        self.text.tag_configure("live", foreground=ui.TEXT)
+        self.text.tag_configure("kopf", foreground=ui.TEXT, font=ui.font(9, "bold"), spacing1=ui.px(6))
+        self.text.tag_configure("leise", foreground=ui.TEXT3)
+        self.text.tag_configure("gut", foreground=ui.blend(ui.GREEN, ui.TEXT, 0.35))
+        self.text.tag_configure("hinweis", foreground=ui.blend(ui.ORANGE, ui.TEXT, 0.3))
+        self.text.tag_configure("fehler", foreground=ui.RED)
+        self._details_zeichnen()
         # schreibgeschützt, aber markier- und kopierbar (ein gesperrtes Textfeld bekommt sonst keinen Fokus)
         self.text.bind("<Button-1>", lambda e: self.text.focus_set(), add="+")
         self.text.bind("<Control-a>", lambda e: (self.text.tag_add("sel", "1.0", "end-1c"), "break")[1])
@@ -990,10 +1053,10 @@ class App(tk.Tk):
 
     def toggle_log(self, resize=True):
         """Details auf- und zuklappen; das Fenster wächst bzw. schrumpft dabei mit (wie unter macOS)."""
-        extra = ui.px(140) + ui.px(12)
+        extra = ui.px(DETAILS_HOEHE) + ui.px(12)
         show = not self.logcard.winfo_manager()
         if show:
-            self.logcard.configure(height=ui.px(140))
+            self.logcard.configure(height=ui.px(DETAILS_HOEHE))
             self.logcard.pack(fill="x", pady=(0, ui.px(12)), before=self.progress)
             self.log_btn.config(text="Details ausblenden")
             self.log_scroll.pack_forget()                     # neu entscheiden, ob sie gebraucht wird
@@ -1033,8 +1096,7 @@ class App(tk.Tk):
     def _umbauen(self, dark):
         """Palette tauschen und die Oberfläche neu aufbauen. Liste, Fortschritt, Protokoll, Meldung und eine laufende
         Erkennung bleiben dabei erhalten (der Arbeits-Thread berührt keine Widgets)."""
-        log_end = "live.first" if self.text.tag_ranges("live") else "end-1c"
-        keep = dict(log=self.text.get("1.0", log_end), log_shown=bool(self.logcard.winfo_manager()),
+        keep = dict(log=self.text.get("1.0", "end-1c"), log_shown=bool(self.logcard.winfo_manager()),
                     progress=(self.progress.value, self.progress.maximum),
                     progress_shown=self.progress.visible and self.running,      # nach dem Lauf: gleich aus
                     status=self.status.cget("text"),
@@ -1050,10 +1112,9 @@ class App(tk.Tk):
             if not getattr(w, "bleibt", False):        # Deckblatt der Überblendung
                 w.destroy()
         self._style()
-        self._build()
-        self._log_add(keep["log"], "1.0")
-        if self.running and self.activity:
-            self.show_activity(self.activity_name, self.activity)
+        self._build()                                  # (zeichnet auch „Gerade in Arbeit“ wieder)
+        for zeile in keep["log"].splitlines(keepends=True):
+            self._log_add(zeile)
         if keep["log_shown"]:
             self.toggle_log(resize=False)
         self.progress.set(*keep["progress"], sofort=True)
@@ -1080,12 +1141,26 @@ class App(tk.Tk):
     def log(self, msg):
         self.msgs.put(("log", msg))
 
-    def _log_add(self, msg, index=None, tags=()):
-        """Text in die (schreibgeschützten) Details einfügen – Vorgabe: vor dem Block „Gerade in Arbeit“."""
-        if index is None:
-            index = "live.first" if self.text.tag_ranges("live") else "end"
+    @staticmethod
+    def _log_art(msg):
+        """Aussehen einer Protokollzeile: Dateiname fett, Seiten und Rechenzeiten leise, Hinweise orange, Fehler rot."""
+        s = msg.lstrip()
+        if not msg.startswith(" "):
+            return ("kopf",)
+        if s.startswith("✘"):
+            return ("fehler",)
+        if s.startswith(("ACHTUNG", "Hinweis", "!")):
+            return ("hinweis",)
+        if s.startswith("✔"):
+            return ("gut",)
+        if s.startswith(("Seite ", "Rechenzeit", "PaddleOCR nicht nötig", "Gespeichert")):
+            return ("leise",)
+        return ()
+
+    def _log_add(self, msg, index="end", tags=None):
+        """Text ans (schreibgeschützte) Protokoll der Details anhängen."""
         self.text.config(state="normal")
-        self.text.insert(index, msg, tags)
+        self.text.insert(index, msg, self._log_art(msg) if tags is None else tags)
         self.text.config(state="disabled")
 
     def drain(self):
@@ -1146,27 +1221,30 @@ class App(tk.Tk):
     def _im_explorer(pfad):
         subprocess.Popen(["explorer", "/select,", str(pfad)])
     def show_activity(self, name, aktiv):
-        """Was gerade bearbeitet wird – als Block am Ende der Details (vor ihm wachsen die Protokollzeilen) und
-        kurz in der Statuszeile. aktiv: [(Seite, Tätigkeit), …]; leer: Block entfernen."""
-        if self.text.tag_ranges("live"):
-            self.text.config(state="normal")
-            self.text.delete("live.first", "live.last")
-            self.text.config(state="disabled")
-        self.activity, self.activity_name = aktiv, name
-        if aktiv:
-            block = f"Gerade in Arbeit – {name}:\n" + "".join(f"  Seite {k}: {t}\n" for k, t in aktiv)
-            self._log_add(block, "end", ("live",))
-            self.text.see("end")
+        """Was gerade bearbeitet wird – in den Details („Gerade in Arbeit“, „Grafikkarte liest“) und kurz in der
+        Statuszeile. aktiv: [engine.Arbeit, …]; leer: nichts mehr in Arbeit."""
+        self.activity, self.activity_name = list(aktiv), name
+        self._details_zeichnen()
         self.update_status()
+
+    def _details_zeichnen(self):
+        """Details aus self.activity zeichnen (auch nach dem Designwechsel)."""
+        self.arbeit.zeige(self.activity)
+        gpu = any(a.ort == "gpu" for a in self.activity)
+        if gpu and not self.gpu_lbl.winfo_manager():
+            self.gpu_lbl.pack(side="right")
+        elif not gpu and self.gpu_lbl.winfo_manager():
+            self.gpu_lbl.pack_forget()
 
     def update_status(self):
         if not self.running:
             return
         text = self.progress_text
         if self.activity:
-            k, t = self.activity[0]
+            a = next((x for x in self.activity if x.ort == "gpu"), None) or \
+                next((x for x in self.activity if x.ort != "warten"), self.activity[0])
             more = len(self.activity) - 1
-            text += f" · Seite {k}: {t}" + (f" (+{more} weitere)" if more else "")
+            text += f" · Seite {a.seite}: {a.text}" + (f" (+{more} weitere)" if more else "")
         self.status.config(text=text)
 
     def cancel(self):

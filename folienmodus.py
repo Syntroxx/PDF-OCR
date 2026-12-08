@@ -1420,6 +1420,7 @@ class PaddleDienst:
         self.vorgestartet = False
         self.threads = _paddle_threads()
         self.formel_aus = False                         # nach einem Fehler der Formelerkennung: nur noch Zeilen
+        self.ort = "cpu"                                # wo der Dienst rechnet (für die Anzeige)
 
     def vorstarten(self):
         """Den Lesedienst schon jetzt im Hintergrund starten (nur beim ersten Aufruf): Seine Modelle laden dann,
@@ -1543,10 +1544,11 @@ class PaddleDienst:
             finally:
                 path.unlink(missing_ok=True)
 
-    def formeln(self, rgb):
+    def formeln(self, rgb, beginnt=None):
         """Seitenbild (wie bei lies) -> Formelbereiche [(LaTeX, Wert, [x0, y0, x1, y1] in Pixeln), …], oder None (nicht
         verfügbar, Fehler, Zeitüberschreitung). Ein Fehler schaltet nur die Formelerkennung dieses Dienstes ab, nicht den
-        Folienmodus; hängt der Dienst oder ist er abgestürzt, startet ihn die nächste Seite neu."""
+        Folienmodus; hängt der Dienst oder ist er abgestürzt, startet ihn die nächste Seite neu.
+        beginnt(ort): sobald der Dienst diese Seite liest – ort "cpu" oder "gpu" (FormelDienstGPU)."""
         with self.lock:
             if self.failures >= MAX_FAILURES or self.formel_aus:
                 return None
@@ -1560,6 +1562,8 @@ class PaddleDienst:
                 del png
                 if not self._bereit():
                     return None
+                if beginnt:
+                    beginnt(self.ort)
                 self.proc.stdin.write(json.dumps({"formeln": str(path)}) + "\n")
                 self.proc.stdin.flush()
                 msg = self._answer(FORMEL_TIMEOUT)
@@ -1574,7 +1578,8 @@ class PaddleDienst:
                 self.formel_aus = True
                 if isinstance(e, RuntimeError) or self.proc is None or self.proc.poll() is not None:
                     self._stop()                        # hängt oder abgestürzt: die nächste Seite startet ihn neu
-                self.log(f"  Hinweis: Formelerkennung ({e}) – weitere Seiten ohne Formelerkennung.\n")
+                self.log(f"  Hinweis: Formelerkennung{' auf der Grafikkarte' if self.ort == 'gpu' else ''} ({e}) – "
+                         f"{'die Formeln liest jetzt der Prozessor' if self.ort == 'gpu' else 'weitere Seiten ohne Formelerkennung'}.\n")
                 return None
             finally:
                 path.unlink(missing_ok=True)
@@ -1640,9 +1645,10 @@ class VLDienst(PaddleDienst):
         if not msg or not msg.get("bereit"):
             raise RuntimeError((msg or {}).get("fehler", "PaddleOCR-VL startet nicht"))
 
-    def lies(self, rgb, beginnt=None):
+    def lies(self, rgb, beginnt=None, startet=None):
         """Seitenbild (RGB) -> Blöcke [[Art, [x0, y0, x1, y1], Text], …] in Pixeln, oder None (nicht verfügbar, Fehler,
-        Zeitüberschreitung, Abbruch)."""
+        Zeitüberschreitung, Abbruch). startet(): der Dienst startet erst (lädt sein Modell); beginnt(): er liest jetzt
+        diese Seite."""
         with self.lock:
             if self.failures >= MAX_FAILURES:
                 return None
@@ -1654,8 +1660,12 @@ class VLDienst(PaddleDienst):
                     raise ValueError("Seitenbild ließ sich nicht als PNG kodieren")
                 path.write_bytes(png.tobytes())
                 del png
+                if startet and (self.proc is None or self.proc.poll() is not None):
+                    startet()
                 if not self._bereit():
                     return None
+                if beginnt:
+                    beginnt()
                 self.proc.stdin.write(json.dumps({"bild": str(path)}) + "\n")
                 self.proc.stdin.flush()
                 msg = self._answer(VL_TIMEOUT)
@@ -1675,7 +1685,51 @@ class VLDienst(PaddleDienst):
             finally:
                 path.unlink(missing_ok=True)
 
-    def formeln(self, rgb):
+    def formeln(self, rgb, beginnt=None):
+        return None
+
+
+class FormelDienstGPU(PaddleDienst):
+    """Formelerkennung auf der Grafikkarte: paddle_leser.py "gpu" in der Umgebung von PaddleOCR-VL (paddle_gpu,
+    PaddlePaddle für CUDA) mit denselben Formelmodellen wie der Prozessor (beigelegt in paddle\\modelle, sonst der
+    PaddleX-Speicher). Ein eigener Prozess neben PaddleOCR und PaddleOCR-VL: Formeln warten so weder auf die Zeilen
+    noch auf die Handschrift. Startet er nicht oder scheitert er, liest der Prozessor die Formeln (Lesedienste.formeln)."""
+
+    def __init__(self, log=print):
+        super().__init__(log)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.tmp = Path(tempfile.mkdtemp(prefix="pdf-ocr-formel-"))
+        self.ort = "gpu"
+
+    def _bereit(self):
+        if self.proc is not None and self.proc.poll() is None:
+            return True
+        try:
+            self._start()
+            return True
+        except (OSError, RuntimeError, ValueError) as e:
+            if self.failures < MAX_FAILURES:
+                self.log(f"  Hinweis: Formelerkennung auf der Grafikkarte startet nicht ({e}) – die Formeln liest der "
+                         "Prozessor.\n")
+            self.failures = MAX_FAILURES
+            self._stop()
+            return False
+
+    def _start(self):
+        env = dict(os.environ, PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK="True")
+        modelle = _modelle()                            # dieselben Modelldateien wie der Lesedienst auf dem Prozessor
+        if modelle is not None:
+            env["PADDLE_PDX_CACHE_HOME"] = str(modelle)
+        self.proc = subprocess.Popen([str(vl_python()), "-I", "-X", "utf8", str(_leser_script()), "gpu"],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     env=env, creationflags=NO_WINDOW, text=True, encoding="utf-8")
+        self.answers = queue.Queue()
+        threading.Thread(target=self._read, args=(self.proc, self.answers), daemon=True).start()
+        msg = self._answer(START_TIMEOUT)
+        if not msg or not msg.get("bereit"):
+            raise RuntimeError((msg or {}).get("fehler", "startet nicht"))
+
+    def lies(self, rgb, beginnt=None):
         return None
 
 
@@ -1700,6 +1754,7 @@ class Lesedienste:
         self.mit_formeln = False                     # liest der erste Dienst auch Formeln (mehr Arbeitsspeicher)?
         self.vl_dienst = None                        # PaddleOCR-VL auf der Grafikkarte (erst bei der ersten Anfrage)
         self.vl_gelesen = {}                         # Prüfsumme des Bilds -> Blöcke von PaddleOCR-VL
+        self.formel_gpu = None                       # Formelerkennung auf der Grafikkarte (formeln_auf_gpu)
         self.gestartet = self.beendet = False
         self.seiten = 0                              # Seiten mit Bildinhalt (setzt die Engine, sobald sie sie kennt)
 
@@ -1767,19 +1822,32 @@ class Lesedienste:
         finally:
             self.frei.put(d)
 
-    def formeln(self, rgb):
-        """Wie PaddleDienst.formeln – immer im ersten Dienst: Nur er lädt die Formelmodelle (je ~2 GB Arbeitsspeicher)."""
+    def formeln_auf_gpu(self):
+        """Formeln ab jetzt auf der Grafikkarte lesen (FormelDienstGPU) – sein Start (Modelle laden) läuft gleich im
+        Hintergrund an, während das Programm die ersten Seiten liest."""
+        with self.lock:
+            if self.formel_gpu is not None or self.beendet:
+                return
+            self.formel_gpu = d = FormelDienstGPU(self.log)
+        threading.Thread(target=d._vorstart, daemon=True).start()
+
+    def formeln(self, rgb, beginnt=None):
+        """Wie PaddleDienst.formeln: auf der Grafikkarte (formeln_auf_gpu), sonst – oder wenn sie scheitert – immer im
+        ersten Dienst: Nur er lädt die Formelmodelle (je ~2 GB Arbeitsspeicher)."""
         kennung = hashlib.blake2b(rgb.tobytes(), digest_size=16).digest(), rgb.shape
         with self.lock:
             if kennung in self.formeln_gelesen:
                 return self.formeln_gelesen[kennung]
-        f = self.erster.formeln(rgb)
+            gpu = self.formel_gpu
+        f = gpu.formeln(rgb, beginnt=beginnt) if gpu is not None else None
+        if f is None:
+            f = self.erster.formeln(rgb, beginnt=beginnt)
         if f is not None:
             with self.lock:
                 self.formeln_gelesen[kennung] = f
         return f
 
-    def vl(self, rgb):
+    def vl(self, rgb, beginnt=None, startet=None):
         """Wie VLDienst.lies; der Dienst startet bei der ersten Anfrage (lädt sein Modell erst dann)."""
         kennung = hashlib.blake2b(rgb.tobytes(), digest_size=16).digest(), rgb.shape
         with self.lock:
@@ -1790,20 +1858,23 @@ class Lesedienste:
             if self.vl_dienst is None:
                 self.vl_dienst = VLDienst(self.log)
             d = self.vl_dienst
-        b = d.lies(rgb)
+        b = d.lies(rgb, beginnt=beginnt, startet=startet)
         if b is not None:
             with self.lock:
                 self.vl_gelesen[kennung] = b
         return b
 
+    def _alle(self):
+        return list(self.dienste) + [d for d in (self.vl_dienst, self.formel_gpu) if d is not None]
+
     def abbrechen(self):
         with self.lock:
             self.beendet = True
-        for d in list(self.dienste) + ([self.vl_dienst] if self.vl_dienst else []):
+        for d in self._alle():
             d.abbrechen()
 
     def close(self):
         with self.lock:
             self.beendet = True
-        for d in list(self.dienste) + ([self.vl_dienst] if self.vl_dienst else []):
+        for d in self._alle():
             d.close()

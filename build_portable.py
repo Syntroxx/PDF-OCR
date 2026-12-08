@@ -63,8 +63,9 @@ Benutzung
      Frühere Ergebnisse (Name endet auf "_OCR") und Dateien, die schon in der Liste stehen, überspringt das
      Programm; unten in der Liste erscheint dann "Trotzdem hinzufügen".
   2. "Erkennen" – der Kreis vor jeder Datei füllt sich mit ihrem Fortschritt (auch innerhalb einer Seite:
-     Hauptlesung, Nachlese, im Folienmodus PaddleOCR); unter "Details anzeigen" steht laufend, welche
-     Seite gerade wie bearbeitet wird, und für jede fertige Seite eine Zeile mit Wortzahl und Dauer.
+     Hauptlesung, Nachlese, im Folienmodus Formeln, Handschrift und PaddleOCR; Warten auf diese zählt nicht mit).
+     Unter "Details anzeigen" steht links, was jede Seite gerade tut (wartende Seiten grau, darüber "Grafikkarte
+     liest", solange die Grafikkarte rechnet), rechts das Protokoll mit einer Zeile je fertiger Seite.
      Jede fertige Datei wird sofort neben dem Original gespeichert, als "Name_OCR.pdf" (abschaltbar). Eine
      vorhandene Datei wird dabei nie überschrieben – dann heißt das Ergebnis "Name_OCR (2).pdf".
      Am Ende fasst eine Meldung unten in der Liste den Lauf zusammen, mit "Kontrollansicht" und "Ordner öffnen"
@@ -141,6 +142,10 @@ Formeln (im Folienmodus)
   (gemessen: 16 Heftseiten 27 statt knapp 4 Minuten), Vorlesungsfolien etwa ein Viertel länger. Wer keine Formeln
   braucht oder es eilig hat, schaltet "Formeln erkennen" in den Einstellungen aus. Ohne Fenster liest das Programm
   Formeln nur mit --folien --formeln.
+  Mit eingerichteter und eingeschalteter Grafikkarte (siehe "Handschrift mit der Grafikkarte") liest sie auch die
+  Formeln – mit denselben Modellen, in einem eigenen Prozess neben PaddleOCR: gemessen 118 Seiten mit Formeln in 21
+  statt 47 Minuten, 117 davon Wort für Wort gleich (auf einer kippte ein Formelbereich genau an der Mindestsicherheit,
+  weil die Grafikkarte minimal anders rechnet). Startet sie nicht oder scheitert sie, liest der Prozessor die Formeln.
 
 Handschrift mit der Grafikkarte (optional, PaddleOCR-VL)
   Für Hefte und Mitschriften: Seiten mit eigenem Bildinhalt (Scans, Fotos, Bilder auf Folien) liest zusätzlich das
@@ -154,7 +159,8 @@ Handschrift mit der Grafikkarte (optional, PaddleOCR-VL)
   viele richtige Wörter und kein zusätzlicher Unsinn. Bekannt: Das Modell schreibt manchmal das richtige Wort, wo im
   Heft ein falsch geschriebenes steht, und tiefgestellte Zeichen mit Unterstrich (v_0).
   Zeit: Der Start des Modells dauert etwa eine Minute (beim ersten Mal länger), dann im Mittel etwa 20 Sekunden je
-  Seite mit Bildinhalt (gemessen mit einer RTX 4060 Ti). Scheitert das Modell an einer Seite oder braucht es länger
+  Seite mit Bildinhalt (gemessen mit einer RTX 4060 Ti). Die Formeln liest dann ebenfalls die Grafikkarte, viel
+  schneller als der Prozessor (siehe "Formeln"). Scheitert das Modell an einer Seite oder braucht es länger
   als 5 Minuten, bleibt die Seite ohne PaddleOCR-VL; nach zwei Fehlschlägen liest der Lauf ohne PaddleOCR-VL weiter.
   Einrichten: grafikkarte_einrichten.cmd im Programmordner starten (Internetverbindung nötig). Das Skript legt den
   Ordner "paddle_gpu" neben dem Programm an, lädt PaddlePaddle für CUDA 12.6 mit den Bibliotheken von NVIDIA und

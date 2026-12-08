@@ -3,7 +3,7 @@
 > **English:** PDF-OCR is a portable Windows program that makes scanned PDFs searchable by laying an invisible
 > text layer over the pages. It is tuned for German documents (Tesseract with German dictionaries, Fraktur) and
 > also reads lecture slides, handwriting and formulas with PaddleOCR (optionally PaddleOCR-VL on an NVIDIA GPU for
-> handwriting). It runs offline without installation; the
+> handwriting, which then also reads the formulas much faster). It runs offline without installation; the
 > user interface and the manual are in German. Download the ZIP from
 > [Releases](https://github.com/Syntroxx/PDF-OCR/releases/latest), unpack it and start `PDF-OCR.exe`.
 > License: GNU AGPL-3.0.
@@ -19,7 +19,8 @@ Seiten, so dass sich der Text suchen, markieren und kopieren lässt. Das Aussehe
   z. B. `√(5² + 2²) = √29` statt zerlegter Zeichen (PP-DocLayout und PP-FormulaNet).
 - **Handschrift mit Grafikkarte** (optional, im Folienmodus): Auf einer NVIDIA-Grafikkarte liest zusätzlich
   PaddleOCR-VL die Seiten; sein Text ersetzt Blöcke, in denen er deutlich weniger Unsinn enthält, vor allem
-  Handschrift. `grafikkarte_einrichten.cmd` richtet es ein (gut 6 GB aus dem Internet).
+  Handschrift. Die Formeln liest dann ebenfalls die Grafikkarte, mit denselben Modellen viel schneller.
+  `grafikkarte_einrichten.cmd` richtet es ein (gut 6 GB aus dem Internet).
 - **Fraktur:** Alte Drucke in gebrochener Schrift erkennt das Programm selbst und liest sie mit einem eigenen Modell.
 - Keine Installation, kein Internet: läuft auch vom USB-Stick (die Grafikkarten-Erweiterung wird eingerichtet).
 
