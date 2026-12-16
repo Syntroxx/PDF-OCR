@@ -1670,49 +1670,83 @@ class VLDienst(PaddleDienst):
             return False
 
     def _start(self):
-        env = dict(os.environ, PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK="True")
-        modelle = _vl_modelle()
-        if modelle is not None:                         # von grafikkarte_einrichten.cmd geladen
-            env["PADDLE_PDX_CACHE_HOME"] = str(modelle)
-        self.proc = subprocess.Popen([str(vl_python()), "-I", "-X", "utf8", str(_vl_script())],
-                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                     env=env, creationflags=NO_WINDOW, text=True, encoding="utf-8")
-        self.answers = queue.Queue()
-        threading.Thread(target=self._read, args=(self.proc, self.answers), daemon=True).start()
-        msg = self._answer(VL_START_TIMEOUT)
-        if not msg or not msg.get("bereit"):
-            raise RuntimeError((msg or {}).get("fehler", "PaddleOCR-VL startet nicht"))
+        self.generation = getattr(self, "generation", 0) + 1   # gemerkte Layouts gelten nur im selben Prozess
+        self.laedt = True                               # (eine Seite, die währenddessen kommt, meldet das: _anfrage)
+        try:
+            env = dict(os.environ, PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK="True")
+            modelle = _vl_modelle()
+            if modelle is not None:                     # von grafikkarte_einrichten.cmd geladen
+                env["PADDLE_PDX_CACHE_HOME"] = str(modelle)
+            self.proc = subprocess.Popen([str(vl_python()), "-I", "-X", "utf8", str(_vl_script())],
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                         env=env, creationflags=NO_WINDOW, text=True, encoding="utf-8")
+            self.answers = queue.Queue()
+            threading.Thread(target=self._read, args=(self.proc, self.answers), daemon=True).start()
+            msg = self._answer(VL_START_TIMEOUT)
+            if not msg or not msg.get("bereit"):
+                raise RuntimeError((msg or {}).get("fehler", "PaddleOCR-VL startet nicht"))
+        finally:
+            self.laedt = False
 
     def lies(self, rgb, beginnt=None, startet=None):
         """Seitenbild (RGB) -> Blöcke [[Art, [x0, y0, x1, y1], Text], …] in Pixeln, oder None (nicht verfügbar, Fehler,
         Zeitüberschreitung, Abbruch). startet(): der Dienst startet erst (lädt sein Modell); beginnt(): er liest jetzt
         diese Seite."""
+        msg = self._anfrage("bild", rgb, beginnt, startet)
+        return None if msg is None else msg["bloecke"]
+
+    def layout(self, rgb, beginnt=None, startet=None):
+        """Erster von zwei Schritten (das Programm braucht meist nur wenige Blöcke einer Seite, auf gedruckten Seiten oft
+        keinen): nur das Layout -> (Nummer, [[Art, [x0, y0, x1, y1]], …]) oder None. Der Dienst merkt sich Bild und Layout,
+        bis lesen(Nummer, …) kommt."""
+        msg = self._anfrage("layout", rgb, beginnt, startet)
+        return None if msg is None else ((self.generation, msg["id"]), msg["bloecke"])
+
+    def lesen(self, nummer, boxen, beginnt=None):
+        """Zweiter Schritt: nur die Blöcke mit diesen Boxen (wie von layout) lesen -> [[Art, Box, Text], …] oder None.
+        Auch ohne Boxen aufrufen – dann vergisst der Dienst die Seite nur. Ist der Prozess inzwischen neu gestartet (nach
+        dem Fehler einer anderen Seite), kennt er das Layout nicht mehr: None, ohne als eigener Fehler zu zählen."""
+        generation, nr = nummer
+        return (self._anfrage("lesen", None, beginnt if boxen else None, None, dict(lesen=nr, boxen=boxen), generation)
+                or {}).get("bloecke")
+
+    def _anfrage(self, art, rgb, beginnt, startet, nachricht=None, generation=None):
+        """Eine Anfrage an den Dienst -> Antwort oder None (Fehler zählen wie bisher: nach MAX_FAILURES ohne VL weiter).
+        art "bild"/"layout": das Seitenbild geht als PNG mit; "lesen": nachricht, nur an den Prozess der generation."""
+        if startet and rgb is not None and getattr(self, "laedt", False):
+            startet()                                   # der Vorstart (vorstarten) lädt das Modell noch: darauf wartet sie
         with self.lock:
             if self.failures >= MAX_FAILURES:
                 return None
-            self.pages += 1
-            path = self.tmp / f"vl{self.pages}.png"
+            if rgb is None and (generation != getattr(self, "generation", 0) or self.proc is None
+                                or self.proc.poll() is not None):
+                return None                             # neu gestartet oder beendet: das Layout ist nicht mehr da
+            path = None
             try:
-                ok, png = cv2.imencode(".png", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
-                if not ok:
-                    raise ValueError("Seitenbild ließ sich nicht als PNG kodieren")
-                path.write_bytes(png.tobytes())
-                del png
-                if startet and (self.proc is None or self.proc.poll() is not None):
-                    startet()
-                if not self._bereit():
-                    return None
+                if rgb is not None:
+                    self.pages += 1
+                    path = self.tmp / f"vl{self.pages}.png"
+                    ok, png = cv2.imencode(".png", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+                    if not ok:
+                        raise ValueError("Seitenbild ließ sich nicht als PNG kodieren")
+                    path.write_bytes(png.tobytes())
+                    del png
+                    nachricht = {art: str(path)}
+                    if startet and (self.proc is None or self.proc.poll() is not None):
+                        startet()
+                    if not self._bereit():
+                        return None
                 with self.grafik or contextlib.nullcontext():
                     if beginnt:
                         beginnt()
-                    self.proc.stdin.write(json.dumps({"bild": str(path)}) + "\n")
+                    self.proc.stdin.write(json.dumps(nachricht) + "\n")
                     self.proc.stdin.flush()
                     msg = self._answer(VL_TIMEOUT)
                 if msg is None:
                     raise RuntimeError("keine Antwort")
                 if "fehler" in msg:
                     raise RuntimeError(msg["fehler"])
-                return msg["bloecke"]
+                return msg
             except (OSError, RuntimeError, ValueError, AttributeError) as e:
                 if self.failures >= MAX_FAILURES:
                     return None
@@ -1722,7 +1756,8 @@ class VLDienst(PaddleDienst):
                 self.log(f"  Hinweis: PaddleOCR-VL ({e}): Seite ohne VL gelesen{more}.\n")
                 return None
             finally:
-                path.unlink(missing_ok=True)
+                if path is not None:
+                    path.unlink(missing_ok=True)
 
     def formeln(self, rgb, beginnt=None):
         return None
@@ -1933,17 +1968,39 @@ class Lesedienste:
         with self.lock:
             if kennung in self.vl_gelesen:
                 return self.vl_gelesen[kennung]
+        d = self._vl_dienst()
+        b = d.lies(rgb, beginnt=beginnt, startet=startet) if d is not None else None
+        if b is not None:
+            with self.lock:
+                self.vl_gelesen[kennung] = b
+        return b
+
+    def vl_layout(self, rgb, beginnt=None, startet=None):
+        """Wie VLDienst.layout (erster Schritt); der Dienst startet bei der ersten Anfrage."""
+        d = self._vl_dienst()
+        return d.layout(rgb, beginnt=beginnt, startet=startet) if d is not None else None
+
+    def vl_lesen(self, nummer, boxen, beginnt=None):
+        """Wie VLDienst.lesen (zweiter Schritt, beim selben Dienst)."""
+        with self.lock:
+            d = self.vl_dienst
+        return d.lesen(nummer, boxen, beginnt=beginnt) if d is not None else None
+
+    def vl_vorstarten(self):
+        """PaddleOCR-VL schon jetzt im Hintergrund starten (lädt sein Modell), während das Programm die ersten Seiten
+        liest – sonst begänne der Start erst auf der ersten Seite, die das Modell liest."""
+        d = self._vl_dienst()
+        if d is not None:
+            d.vorstarten()
+
+    def _vl_dienst(self):
+        with self.lock:
             if self.beendet:
                 return None
             if self.vl_dienst is None:
                 self.vl_dienst = VLDienst(self._melde)
                 self.vl_dienst.grafik = self.grafik
-            d = self.vl_dienst
-        b = d.lies(rgb, beginnt=beginnt, startet=startet)
-        if b is not None:
-            with self.lock:
-                self.vl_gelesen[kennung] = b
-        return b
+            return self.vl_dienst
 
     def _alle(self):
         return list(self.dienste) + [d for d in (self.vl_dienst, self.formel_gpu) if d is not None]

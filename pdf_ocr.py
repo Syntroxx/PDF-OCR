@@ -10,7 +10,7 @@ Die Oberfläche ist an macOS-Programme angelehnt (macui.py): Kopfzeile mit den A
 Darstellung (über das Zahnrad ausblendbar), unten Status, Fortschritt (nur während der Erkennung) und Details.
 """
 
-__version__ = "1.1.2"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
+__version__ = "1.1.3"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
 
 import atexit
 import base64

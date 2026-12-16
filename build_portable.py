@@ -153,18 +153,24 @@ Handschrift mit der Grafikkarte (optional, PaddleOCR-VL)
   Modell PaddleOCR-VL-1.8 (mit der Seitenaufteilung PP-DocLayoutV4) auf einer NVIDIA-Grafikkarte, Block für Block.
   Ein Textblock des Modells ersetzt die Wörter des Programms, wenn er deutlich weniger Unsinn enthält und die
   gültigen Wörter behält; Tabellen, Bilder, Diagramme und Blöcke, in denen sich das Modell wiederholt, bleiben beim
-  Programm, Formeln des Modells gelten nur auf Seiten, auf denen es schon Text ersetzt. Gemessen an Heftseiten:
-  Handschrift 207 -> 289 von 406 Wörtern richtig; gedruckter Text, Tabellen und Bildschirmfotos unverändert.
+  Programm. Formeln des Modells gelten ebenso, wo sie deutlich weniger Unsinn enthalten, und sonst nur auf Seiten,
+  auf denen es schon Text ersetzt. Gemessen an Heftseiten: Handschrift 207 -> 289 von 406 Wörtern richtig;
+  gedruckter Text, Tabellen und Bildschirmfotos unverändert.
   Unabhängig geprüft an vier vorher unberührten Dateien (34 Seiten, Regeln dort nicht entwickelt): von 27
   geänderten Stellen 18 besser, 2 schlechter, 7 gleich oder unklar; an zurückgehaltenen Vorlesungsfolien gleich
   viele richtige Wörter und kein zusätzlicher Unsinn. Bekannt: Das Modell schreibt manchmal das richtige Wort, wo im
   Heft ein falsch geschriebenes steht, und tiefgestellte Zeichen mit Unterstrich (v_0).
-  Zeit: Der Start des Modells dauert etwa eine Minute (beim ersten Mal länger), dann im Mittel etwa 20 Sekunden je
-  Seite mit Bildinhalt (gemessen mit einer RTX 4060 Ti). Gestartet wird einmal je Lauf: Bei mehreren Dateien bleibt
-  das Modell für alle geladen. Die Formeln liest dann ebenfalls die Grafikkarte, viel
+  Zeit: Der Start des Modells dauert etwa eine Minute (beim ersten Mal länger); er beginnt gleich am Anfang des
+  Laufs, während das Programm die ersten Seiten liest. Gestartet wird einmal je Lauf: Bei mehreren Dateien bleibt
+  das Modell für alle geladen. Je Seite mit Bildinhalt bestimmt das Modell zuerst nur die Blöcke und liest dann nur
+  die, die es überhaupt ersetzen könnte (dort enthält die Lesung des Programms deutlich Unsinn), und wenn es solche
+  gibt, auch die Formeln: dasselbe Ergebnis wie beim Lesen aller Blöcke (bis Version 1.1.2), aber gedruckte Seiten
+  gehen viel schneller; Seiten mit Handschrift brauchen wie bisher im Mittel etwa 20 Sekunden (gemessen mit einer
+  RTX 4060 Ti). Die Formeln liest dann ebenfalls die Grafikkarte, viel
   schneller als der Prozessor (siehe "Formeln"), und zwar abwechselnd mit der Handschrift: Gleichzeitig bremsten sich
   beide stark aus, und auf Seiten mit Formeln und Handschrift schwankte das Ergebnis von Lauf zu Lauf (bis Version
-  1.1.1). Gemessen an zwei Heften (30 Seiten): 12 statt 26 Minuten, Wort für Wort wie die geprüfte Fassung.
+  1.1.1). Gemessen an Folien, Skripten und Heften zusammen: 15 statt 28 Minuten mit 1.1.2; an vier Heften
+  (34 Seiten): 10 statt 14 Minuten (1.1.1: etwa 28) – jeweils Wort für Wort wie die geprüfte Fassung.
   Scheitert das Modell an einer Seite oder braucht es länger
   als 5 Minuten, bleibt die Seite ohne PaddleOCR-VL; nach zwei Fehlschlägen liest der Lauf ohne PaddleOCR-VL weiter.
   Einrichten: grafikkarte_einrichten.cmd im Programmordner starten (Internetverbindung nötig). Das Skript legt den
