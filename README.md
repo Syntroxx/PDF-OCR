@@ -19,7 +19,8 @@ Seiten, so dass sich der Text suchen, markieren und kopieren lässt. Das Aussehe
   z. B. `√(5² + 2²) = √29` statt zerlegter Zeichen (PP-DocLayout und PP-FormulaNet).
 - **Handschrift mit Grafikkarte** (optional, im Folienmodus): Auf einer NVIDIA-Grafikkarte liest zusätzlich
   PaddleOCR-VL die Seiten; sein Text ersetzt Blöcke, in denen er deutlich weniger Unsinn enthält, vor allem
-  Handschrift. Die Formeln liest dann ebenfalls die Grafikkarte, mit denselben Modellen viel schneller.
+  Handschrift. Die Formeln liest dann ebenfalls die Grafikkarte, mit denselben Modellen viel schneller, und die
+  Zeilen, die PaddleOCR auf dem Prozessor findet – Wort für Wort wie auf dem Prozessor, aber etwa zehnmal so schnell.
   `grafikkarte_einrichten.cmd` richtet es ein (gut 6 GB aus dem Internet).
 - **Fraktur:** Alte Drucke in gebrochener Schrift erkennt das Programm selbst und liest sie mit einem eigenen Modell.
 - Keine Installation, kein Internet: läuft auch vom USB-Stick (die Grafikkarten-Erweiterung wird eingerichtet).

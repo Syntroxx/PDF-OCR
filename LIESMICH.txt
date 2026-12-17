@@ -1,6 +1,6 @@
 ﻿PDF-OCR – Texterkennung für PDF-Dateien (portable Version)
 ============================================================
-Version 1.1.3
+Version 1.1.4
 
 Starten
   Doppelklick auf PDF-OCR.exe. Es muss nichts installiert werden – der Ordner kann
@@ -126,8 +126,11 @@ Handschrift mit der Grafikkarte (optional, PaddleOCR-VL)
   RTX 4060 Ti). Die Formeln liest dann ebenfalls die Grafikkarte, viel
   schneller als der Prozessor (siehe "Formeln"), und zwar abwechselnd mit der Handschrift: Gleichzeitig bremsten sich
   beide stark aus, und auf Seiten mit Formeln und Handschrift schwankte das Ergebnis von Lauf zu Lauf (bis Version
-  1.1.1). Gemessen an Folien, Skripten und Heften zusammen: 15 statt 28 Minuten mit 1.1.2; an vier Heften
-  (34 Seiten): 10 statt 14 Minuten (1.1.1: etwa 28) – jeweils Wort für Wort wie die geprüfte Fassung.
+  1.1.1). Auch die Zeilen von PaddleOCR liest dann die Grafikkarte: Gefunden werden sie weiter auf dem Prozessor,
+  gelesen – der teure Teil – auf der Grafikkarte, ohne TF32 gerechnet und damit Wort für Wort wie auf dem Prozessor
+  (je Scan-Seite 2,7 s finden und 1,2 s lesen statt 13,4 s). Gemessen an Folien, Skripten und Heften zusammen: 12
+  statt 15 Minuten mit 1.1.3 (1.1.2: 28); an neuen Scans (35 Seiten): 6 statt 9 Minuten – jeweils Wort für Wort wie
+  die geprüfte Fassung.
   Scheitert das Modell an einer Seite oder braucht es länger
   als 5 Minuten, bleibt die Seite ohne PaddleOCR-VL; nach zwei Fehlschlägen liest der Lauf ohne PaddleOCR-VL weiter.
   Einrichten: grafikkarte_einrichten.cmd im Programmordner starten (Internetverbindung nötig). Das Skript legt den

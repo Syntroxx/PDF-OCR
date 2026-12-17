@@ -1540,6 +1540,14 @@ class PaddleDienst:
         """Seitenbild (RGB, PADDLE_DPI) -> Zeilen des Lesedienstes, oder None (PaddleOCR nicht verfügbar,
         Zeitüberschreitung, Fehler, Abbruch – die Seite wird dann ohne PaddleOCR übernommen).
         beginnt(): wird aufgerufen, sobald diese Seite an der Reihe ist (vorher liest PaddleOCR andere Seiten)."""
+        return self._seite(rgb, beginnt, "bild", "zeilen")
+
+    def zeilen_finden(self, rgb, beginnt=None):
+        """Wie lies, aber nur der erste Schritt: die Vierecke der Zeilen (paddle_leser.py zeilen_finden) – gelesen werden
+        sie auf der Grafikkarte (ZeilenDienstGPU.lies)."""
+        return self._seite(rgb, beginnt, "zeilen_finden", "polys")
+
+    def _seite(self, rgb, beginnt, anfrage, antwort):
         with self.lock:
             if self.failures >= MAX_FAILURES:
                 return None
@@ -1558,15 +1566,15 @@ class PaddleDienst:
                 del png
                 if not self._bereit():
                     return None
-                self.proc.stdin.write(json.dumps({"bild": str(path)}) + "\n")
+                self.proc.stdin.write(json.dumps({anfrage: str(path)}) + "\n")
                 self.proc.stdin.flush()
                 msg = self._answer(PAGE_TIMEOUT)
                 if msg is None:
                     raise RuntimeError("keine Antwort")
                 if "fehler" in msg:
                     raise RuntimeError(msg["fehler"])
-                return msg["zeilen"]
-            except (OSError, RuntimeError, ValueError, AttributeError) as e:
+                return msg[antwort]
+            except (OSError, RuntimeError, ValueError, AttributeError, KeyError) as e:
                 if self.failures >= MAX_FAILURES:       # Dienst wurde beendet (close)
                     return None
                 self.failures += 1
@@ -1768,6 +1776,7 @@ class FormelDienstGPU(PaddleDienst):
     PaddlePaddle für CUDA) mit denselben Formelmodellen wie der Prozessor (beigelegt in paddle\\modelle, sonst der
     PaddleX-Speicher). Ein eigener Prozess neben PaddleOCR und PaddleOCR-VL: Formeln warten so weder auf die Zeilen
     noch auf die Handschrift. Startet er nicht oder scheitert er, liest der Prozessor die Formeln (Lesedienste.formeln)."""
+    MODUS, WAS, ERSATZ = "gpu", "Formelerkennung", "die Formeln liest der Prozessor"     # (ZeilenDienstGPU: Zeilen)
 
     def __init__(self, log=print):
         super().__init__(log)
@@ -1783,8 +1792,7 @@ class FormelDienstGPU(PaddleDienst):
             return True
         except (OSError, RuntimeError, ValueError) as e:
             if self.failures < MAX_FAILURES:
-                self.log(f"  Hinweis: Formelerkennung auf der Grafikkarte startet nicht ({e}) – die Formeln liest der "
-                         "Prozessor.\n")
+                self.log(f"  Hinweis: {self.WAS} auf der Grafikkarte startet nicht ({e}) – {self.ERSATZ}.\n")
             self.failures = MAX_FAILURES
             self._stop()
             return False
@@ -1794,7 +1802,7 @@ class FormelDienstGPU(PaddleDienst):
         modelle = _modelle()                            # dieselben Modelldateien wie der Lesedienst auf dem Prozessor
         if modelle is not None:
             env["PADDLE_PDX_CACHE_HOME"] = str(modelle)
-        self.proc = subprocess.Popen([str(vl_python()), "-I", "-X", "utf8", str(_leser_script()), "gpu"],
+        self.proc = subprocess.Popen([str(vl_python()), "-I", "-X", "utf8", str(_leser_script()), self.MODUS],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      env=env, creationflags=NO_WINDOW, text=True, encoding="utf-8")
         self.answers = queue.Queue()
@@ -1805,6 +1813,60 @@ class FormelDienstGPU(PaddleDienst):
 
     def lies(self, rgb, beginnt=None):
         return None
+
+
+class ZeilenDienstGPU(FormelDienstGPU):
+    """PaddleOCR auf der Grafikkarte, nur das Lesen der Zeilen: paddle_leser.py "gpu-zeilen" in der Umgebung paddle_gpu
+    mit denselben Modellen wie der Prozessor, ohne TF32 gerechnet. Die Zeilen findet weiter der Dienst des Prozessors
+    (PaddleDienst.zeilen_finden): Auf der Grafikkarte grenzte das Finden einzelne Zeilen um 1 px anders ab, und das
+    änderte die Lesung an zwei Stellen zum Schlechteren (Runde 2026-12-16). Das Lesen ist der teure Teil; auf Scans war
+    der Dienst des Prozessors die meiste Zeit der Engpass (71 % der Laufzeit belegt, die Seiten warteten auf ihn). Ein
+    eigener Prozess: Formeln und PaddleOCR-VL rechnen weiter wie bisher (mit TF32). Startet er nicht oder scheitert er,
+    liest der Prozessor die Seite ganz (Lesedienste.lies)."""
+    MODUS, WAS, ERSATZ = "gpu-zeilen", "PaddleOCR", "die Zeilen liest der Prozessor"
+
+    def __init__(self, log=print):
+        super().__init__(log)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.tmp = Path(tempfile.mkdtemp(prefix="pdf-ocr-zeilen-"))
+
+    def lies(self, rgb, polys, beginnt=None):
+        """Die Zeilen polys (Vierecke von PaddleDienst.zeilen_finden auf demselben Bild) lesen -> Zeilen wie
+        PaddleDienst.lies; auf der Grafikkarte einer nach dem anderen (Sperre grafik), beginnt(), sobald sie diese Seite
+        rechnet. Ein Fehler schaltet den Dienst ab (None – dann liest der Prozessor, auch alle weiteren Seiten)."""
+        with self.lock:
+            if self.failures >= MAX_FAILURES:
+                return None
+            self.pages += 1
+            path = self.tmp / f"seite{self.pages}.png"
+            try:
+                ok, png = cv2.imencode(".png", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+                if not ok:
+                    raise ValueError("Seitenbild ließ sich nicht als PNG kodieren")
+                path.write_bytes(png.tobytes())
+                del png
+                if not self._bereit():
+                    return None
+                with self.grafik or contextlib.nullcontext():
+                    if beginnt:
+                        beginnt()
+                    self.proc.stdin.write(json.dumps({"bild": str(path), "polys": polys}) + "\n")
+                    self.proc.stdin.flush()
+                    msg = self._answer(PAGE_TIMEOUT)
+                if msg is None:
+                    raise RuntimeError("keine Antwort")
+                if "fehler" in msg:
+                    raise RuntimeError(msg["fehler"])
+                return msg["zeilen"]
+            except (OSError, RuntimeError, ValueError, AttributeError) as e:
+                if self.failures >= MAX_FAILURES:       # Dienst wurde beendet (close)
+                    return None
+                self.failures = MAX_FAILURES
+                self._stop()
+                self.log(f"  Hinweis: PaddleOCR auf der Grafikkarte ({e}) – die Zeilen liest jetzt der Prozessor.\n")
+                return None
+            finally:
+                path.unlink(missing_ok=True)
 
 
 class Lesedienste:
@@ -1826,7 +1888,8 @@ class Lesedienste:
         self.vl_dienst = None                        # PaddleOCR-VL auf der Grafikkarte (erst bei der ersten Anfrage)
         self.vl_gelesen = {}                         # Prüfsumme des Bilds -> Blöcke von PaddleOCR-VL
         self.formel_gpu = None                       # Formelerkennung auf der Grafikkarte (formeln_auf_gpu)
-        self.grafik = threading.Lock() if GPU_NACHEINANDER else None   # (je nur einer der beiden rechnet)
+        self.zeilen_gpu = None                       # PaddleOCR (Zeilen) auf der Grafikkarte (zeilen_auf_gpu)
+        self.grafik = threading.Lock() if GPU_NACHEINANDER else None   # (je nur einer rechnet)
         self.gestartet = self.beendet = False
         self.seiten = 0                              # Seiten mit Bildinhalt (setzt die Engine, sobald sie sie kennt)
 
@@ -1864,6 +1927,9 @@ class Lesedienste:
             if self.formel_gpu is not None and (self.formel_gpu.failures or self.formel_gpu.formel_aus):
                 alte.append(self.formel_gpu)
                 self.formel_gpu = None
+            if self.zeilen_gpu is not None and self.zeilen_gpu.failures:
+                alte.append(self.zeilen_gpu)
+                self.zeilen_gpu = None
         for d in alte:
             d.close()
 
@@ -1910,22 +1976,45 @@ class Lesedienste:
             d._stop()
 
     def lies(self, rgb, beginnt=None):
-        """Wie PaddleDienst.lies, auf dem nächsten freien Dienst."""
+        """Wie PaddleDienst.lies, auf dem nächsten freien Dienst. Liest die Grafikkarte mit (zeilen_auf_gpu), findet der
+        Dienst des Prozessors nur die Zeilen und ist dann frei für die nächste Seite, und die Grafikkarte liest sie;
+        scheitert sie, liest der Prozessor die Seite ganz. beginnt(ort): sobald ein Dienst die Seite bearbeitet (ohne
+        Angabe "cpu")."""
         self.vorstarten(self.seiten)                 # Hochformat: Erst hier steht fest, dass PaddleOCR gebraucht wird
         kennung = hashlib.blake2b(rgb.tobytes(), digest_size=16).digest(), rgb.shape
+        gpu = self.zeilen_gpu
+        if gpu is not None and gpu.failures < MAX_FAILURES:
+            r = self._auf_dienst(kennung, beginnt, lambda d: d.zeilen_finden(rgb))
+            if r is None:
+                return None
+            if r[0] == "gelesen":
+                return r[1]
+            zeilen = gpu.lies(rgb, r[1], beginnt=(lambda: beginnt("gpu")) if beginnt else None)
+            if zeilen is not None:
+                with self.lock:
+                    self.gelesen[kennung] = zeilen
+                return zeilen
+        r = self._auf_dienst(kennung, beginnt, lambda d: d.lies(rgb), merken=True)
+        return None if r is None else r[1]
+
+    def _auf_dienst(self, kennung, beginnt, auftrag, merken=False):
+        """auftrag(Dienst) auf dem nächsten freien Dienst des Prozessors; scheitert er, übernimmt der andere. -> ("gelesen",
+        Zeilen), wenn das Bild schon gelesen wurde, ("neu", Ergebnis des Auftrags) oder None (PaddleOCR ausgefallen).
+        merken: das Ergebnis sind die Zeilen des Bilds – gemerkt, bevor der Dienst frei wird."""
         d = self.frei.get()
         try:
             if beginnt:
                 beginnt()
             with self.lock:
                 if kennung in self.gelesen:
-                    return self.gelesen[kennung]
+                    return "gelesen", self.gelesen[kennung]
             while True:
-                zeilen = d.lies(rgb)
-                if zeilen is not None:
-                    with self.lock:
-                        self.gelesen[kennung] = zeilen
-                    return zeilen
+                r = auftrag(d)
+                if r is not None:
+                    if merken:
+                        with self.lock:
+                            self.gelesen[kennung] = r
+                    return "neu", r
                 with self.lock:
                     ende = d.failures < MAX_FAILURES or self.lebend == 1
                     if not ende:                     # dieser Dienst ist am Ende, der andere liest die Seite
@@ -1943,6 +2032,16 @@ class Lesedienste:
             if self.formel_gpu is not None or self.beendet:
                 return
             self.formel_gpu = d = FormelDienstGPU(self._melde)
+            d.grafik = self.grafik
+        threading.Thread(target=d._vorstart, daemon=True).start()
+
+    def zeilen_auf_gpu(self):
+        """Die Zeilen, die PaddleOCR auf dem Prozessor findet, ab jetzt auf der Grafikkarte lesen (ZeilenDienstGPU) – Start
+        im Hintergrund, während das Programm die ersten Seiten liest."""
+        with self.lock:
+            if self.zeilen_gpu is not None or self.beendet:
+                return
+            self.zeilen_gpu = d = ZeilenDienstGPU(self._melde)
             d.grafik = self.grafik
         threading.Thread(target=d._vorstart, daemon=True).start()
 
@@ -2003,7 +2102,7 @@ class Lesedienste:
             return self.vl_dienst
 
     def _alle(self):
-        return list(self.dienste) + [d for d in (self.vl_dienst, self.formel_gpu) if d is not None]
+        return list(self.dienste) + [d for d in (self.vl_dienst, self.formel_gpu, self.zeilen_gpu) if d is not None]
 
     def abbrechen(self):
         with self.lock:

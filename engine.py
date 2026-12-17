@@ -2026,9 +2026,9 @@ def ocr_page_folie(pimg, pool, threads=1, fast=False, dienst=None, small=None, r
     report("p", 0.0, "wartet auf PaddleOCR")
     t_req, t_begin = time.perf_counter(), []
 
-    def beginnt():
+    def beginnt(ort="cpu"):                            # (ort "gpu": folienmodus.ZeilenDienstGPU)
         t_begin.append(time.perf_counter())
-        report("p", 0.0, "PaddleOCR liest", uhr=True)
+        report("p", 0.0, "PaddleOCR liest", uhr=True, ort=ort)
     lines = dienst.lies(rgb[rahmen[1]:rahmen[3], rahmen[0]:rahmen[2]] if rahmen else rgb, beginnt=beginnt)
     t_end = time.perf_counter()
     ZEITEN.add("p_warten", (t_begin[0] if t_begin else t_end) - t_req)
@@ -2513,6 +2513,8 @@ _VL_BEZEICHNER = re.compile(r"^[A-Za-z]{1,3}\d+(?:[-/][A-Za-z]{1,3}\d+)*$")   # 
 
 FORMELN_GPU = True            # liest die Grafikkarte mit (_vl_an), liest sie auch die Formeln (folienmodus.FormelDienstGPU):
                               # dieselben Modelle, ein eigener Prozess statt hinter den Zeilen im Lesedienst des Prozessors
+ZEILEN_GPU = True             # ... und liest die Zeilen, die PaddleOCR auf dem Prozessor findet (folienmodus.ZeilenDienstGPU:
+                              # ohne TF32 wie der Prozessor, das Lesen ist der teure Teil)
 
 
 def _vl_an(dienst, vl=None):
@@ -3883,8 +3885,10 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dien
         if dienst is not None:
             dienst.seiten = bildseiten
         vl_an = _vl_an(dienst, vl)
+        if vl_an and ZEILEN_GPU:
+            dienst.zeilen_auf_gpu()            # Start im Hintergrund, während die ersten Seiten gelesen werden
         if formeln and vl_an and FORMELN_GPU:
-            dienst.formeln_auf_gpu()           # Start im Hintergrund, während die ersten Seiten gelesen werden
+            dienst.formeln_auf_gpu()           # ebenso
         if vl_an and bildseiten:
             dienst.vl_vorstarten()             # ebenso (Seiten mit eigenem Bildinhalt liest das Modell fast immer mit)
 
