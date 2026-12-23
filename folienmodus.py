@@ -76,8 +76,9 @@ ZWEI_AB_KERNEN = 8        # ... und so vielen logischen Kernen
 ZWEI_SPEICHER = 4 * 2 ** 30   # ... und wenn neben beiden Diensten so viel Arbeitsspeicher frei bleibt
 START_TIMEOUT = 300       # s bis der Lesedienst bereit ist (Modelle laden; beim ersten Mal länger)
 PAGE_TIMEOUT = 300        # s je Seite; danach wird der Dienst beendet und die Seite ohne PaddleOCR übernommen
-VL_START_TIMEOUT = 600    # s bis PaddleOCR-VL bereit ist (Modell von 1,8 GB laden, beim ersten Mal übersetzen: ~70 s)
-VL_TIMEOUT = 300          # s je Seite für PaddleOCR-VL (gemessen 2-36 s auf einer RTX 4060 Ti)
+VL_START_TIMEOUT = 600    # s bis Qwen (~10 s) oder PaddleOCR-VL bereit ist (Modell von 1,8 GB laden, beim ersten Mal übersetzen: ~70 s)
+VL_TIMEOUT = 600          # s je Seite für Qwen oder PaddleOCR-VL (gemessen 2-45 s auf einer RTX 4060 Ti; passt das Modell nicht
+                          # ganz auf die Grafikkarte, rechnet llama.cpp einen Teil auf dem Prozessor: mit 4,6 GB frei halb so schnell)
 GPU_NACHEINANDER = True   # PaddleOCR-VL und die Formeln auf der Grafikkarte rechnen nacheinander, nicht gleichzeitig
 MAX_FAILURES = 2          # danach liest der Lauf ohne PaddleOCR weiter
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -1241,7 +1242,10 @@ def formel_text(latex):
 def vl_zeilen(text):
     """Text eines Blocks von PaddleOCR-VL (Markdown; Formeln in LaTeX zwischen $ bzw. $$; Tabellen in HTML) -> Zeilen
     lesbaren Texts, Formeln wie bei PP-FormulaNet über formel_text."""
-    t = re.sub(r"</t[dh]>", " ", text or "")
+    t = re.sub(r"^\s*```\w*\n|\n```\s*$", "", text or "")   # Qwen: Codeblock um die Antwort, Formeln in \(…\) und \[…\]
+    t = re.sub(r"\\\((.+?)\\\)", lambda m: f"${m.group(1)}$", t, flags=re.S)
+    t = re.sub(r"\\\[(.+?)\\\]", lambda m: f"$${m.group(1)}$$", t, flags=re.S)
+    t = re.sub(r"</t[dh]>", " ", t)
     t = re.sub(r"</tr>|<br\s*/?>", "\n", t)
     t = re.sub(r"<[^>]+>", " ", t)
     t = re.sub(r"\$\$(.+?)\$\$", lambda m: "\n" + "\n".join(formel_text(m.group(1))) + "\n", t, flags=re.S)
@@ -1362,12 +1366,41 @@ def _vl_modelle():
     """Ordner mit den Modellen von PaddleOCR-VL, oder None (dann der PaddleX-Speicher im Benutzerprofil): "modelle" in der
     Umgebung "paddle_gpu", aufgebaut wie der PaddleX-Speicher (official_models/<Modell>). So legt
     grafikkarte_einrichten.cmd sie an."""
+    umgebung = _vl_umgebung()
+    if umgebung is None:
+        return None
+    ordner = umgebung / "modelle"
+    return ordner if (ordner / "official_models").is_dir() else None
+
+
+def _vl_umgebung():
+    """Ordner der Python-Umgebung von PaddleOCR-VL ("paddle_gpu"), oder None"""
     python = vl_python()
     if python is None:
         return None
-    umgebung = python.parent.parent if python.parent.name.lower() == "scripts" else python.parent
-    ordner = umgebung / "modelle"
-    return ordner if (ordner / "official_models").is_dir() else None
+    return python.parent.parent if python.parent.name.lower() == "scripts" else python.parent
+
+
+def qwen():
+    """(llama-server, Modell, Bildteil) von Qwen3.5-9B, das Handschrift an Stelle von PaddleOCR-VL liest (vl_leser.py --qwen), oder
+    None: der Ordner "qwen" in der Umgebung "paddle_gpu" mit llama.cpp und den beiden GGUF-Dateien, sonst der Ordner aus der
+    Umgebungsvariablen PDF_OCR_QWEN ("aus": PaddleOCR-VL liest)."""
+    env = os.environ.get("PDF_OCR_QWEN")
+    umgebung = _vl_umgebung()
+    if env == "aus" or not (env or umgebung):
+        return None
+    ordner = Path(env) if env else umgebung / "qwen"
+    server = ordner / "llama-server.exe"
+    bildteil = next(iter(sorted(ordner.glob("mmproj*.gguf"))), None)
+    modell = next((p for p in sorted(ordner.glob("*.gguf")) if p != bildteil), None)
+    return (server, modell, bildteil) if server.is_file() and modell and bildteil else None
+
+
+def paddle_vl_da():
+    """Liegt das große Modell von PaddleOCR-VL auf der Festplatte? Wer Qwen einrichtet, braucht es nicht; ohne diese Prüfung lüde
+    PaddleX es beim Ausweichen auf PaddleOCR-VL (1,8 GB) ungefragt aus dem Netz."""
+    ordner = _vl_modelle() or Path.home() / ".paddlex"
+    return any((ordner / "official_models").glob("PaddleOCR-VL-*"))
 
 
 def nvidia_da():
@@ -1410,6 +1443,10 @@ def _arbeitsspeicher(proc):
     nicht feststellen lässt (nicht Windows)."""
     if sys.platform != "win32" or proc is None or proc.poll() is not None:
         return 0
+    return _working_set(proc.pid)
+
+
+def _working_set(pid):
     import ctypes
     from ctypes import wintypes
 
@@ -1424,7 +1461,7 @@ def _arbeitsspeicher(proc):
     k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
     k32.K32GetProcessMemoryInfo.argtypes = (wintypes.HANDLE, ctypes.POINTER(Zaehler), wintypes.DWORD)
     k32.CloseHandle.argtypes = (wintypes.HANDLE,)
-    h = k32.OpenProcess(0x1000 | 0x0010, False, proc.pid)   # PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ
+    h = k32.OpenProcess(0x1000 | 0x0010, False, pid)        # PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ
     if not h:
         return 0
     try:
@@ -1657,10 +1694,19 @@ class PaddleDienst:
 
 class VLDienst(PaddleDienst):
     """Ein PaddleOCR-VL-Prozess auf der Grafikkarte (vl_leser.py). Eine Seite, die scheitert oder nicht rechtzeitig fertig
-    wird, bleibt beim Ergebnis ohne VL; nach MAX_FAILURES Fehlschlägen liest der Lauf ohne VL weiter."""
+    wird, bleibt beim Ergebnis ohne VL; nach MAX_FAILURES Fehlschlägen liest der Lauf ohne VL weiter. Ist Qwen eingerichtet
+    (qwen), liest es die Blöcke, die das Layoutmodell von PaddleOCR-VL findet; scheitert es, liest PaddleOCR-VL weiter."""
 
     def __init__(self, log=print):
         super().__init__(log)
+        self.liest = "PaddleOCR-VL"                     # wer die Blöcke liest: "Qwen" oder "PaddleOCR-VL"
+        self.ohne_qwen = False                          # Qwen ist in dieser Datei gescheitert
+        self.server = None                              # Prozessnummer von llama-server (ein eigener Prozess des Dienstes)
+
+    def belegt(self):
+        """Arbeitsspeicher des Dienstes samt llama-server (Byte)"""
+        dienst = _arbeitsspeicher(self.proc)
+        return dienst + _working_set(self.server) if dienst and self.server else dienst
         shutil.rmtree(self.tmp, ignore_errors=True)
         self.tmp = Path(tempfile.mkdtemp(prefix="pdf-ocr-vl-"))
 
@@ -1671,6 +1717,11 @@ class VLDienst(PaddleDienst):
             self._start()
             return True
         except (OSError, RuntimeError, ValueError) as e:
+            if self.liest == "Qwen" and self.failures < MAX_FAILURES:
+                self.log(f"  Hinweis: {e} – Handschrift liest PaddleOCR-VL.\n")
+                self.ohne_qwen = True
+                self._stop()
+                return self._bereit()
             if self.failures < MAX_FAILURES:
                 self.log(f"  Hinweis: PaddleOCR-VL startet nicht ({e}) – der Lauf geht ohne VL weiter.\n")
             self.failures = MAX_FAILURES
@@ -1685,14 +1736,20 @@ class VLDienst(PaddleDienst):
             modelle = _vl_modelle()
             if modelle is not None:                     # von grafikkarte_einrichten.cmd geladen
                 env["PADDLE_PDX_CACHE_HOME"] = str(modelle)
-            self.proc = subprocess.Popen([str(vl_python()), "-I", "-X", "utf8", str(_vl_script())],
+            q = None if self.ohne_qwen else qwen()
+            self.liest = "Qwen" if q else "PaddleOCR-VL"
+            if self.ohne_qwen and not paddle_vl_da():
+                raise RuntimeError("das Modell PaddleOCR-VL ist nicht eingerichtet")
+            self.proc = subprocess.Popen([str(vl_python()), "-I", "-X", "utf8", str(_vl_script()),
+                                          *(["--qwen", *map(str, q)] if q else [])],
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                          env=env, creationflags=NO_WINDOW, text=True, encoding="utf-8")
             self.answers = queue.Queue()
             threading.Thread(target=self._read, args=(self.proc, self.answers), daemon=True).start()
             msg = self._answer(VL_START_TIMEOUT)
             if not msg or not msg.get("bereit"):
-                raise RuntimeError((msg or {}).get("fehler", "PaddleOCR-VL startet nicht"))
+                raise RuntimeError((msg or {}).get("fehler", f"{self.liest} startet nicht"))
+            self.server = msg.get("server")
         finally:
             self.laedt = False
 
@@ -1710,12 +1767,13 @@ class VLDienst(PaddleDienst):
         msg = self._anfrage("layout", rgb, beginnt, startet)
         return None if msg is None else ((self.generation, msg["id"]), msg["bloecke"])
 
-    def lesen(self, nummer, boxen, beginnt=None):
+    def lesen(self, nummer, boxen, beginnt=None, weiter=False):
         """Zweiter Schritt: nur die Blöcke mit diesen Boxen (wie von layout) lesen -> [[Art, Box, Text], …] oder None.
-        Auch ohne Boxen aufrufen – dann vergisst der Dienst die Seite nur. Ist der Prozess inzwischen neu gestartet (nach
-        dem Fehler einer anderen Seite), kennt er das Layout nicht mehr: None, ohne als eigener Fehler zu zählen."""
+        Auch ohne Boxen aufrufen – dann vergisst der Dienst die Seite nur. weiter: Er merkt sie sich noch, weitere Blöcke
+        derselben Seite folgen. Ist der Prozess inzwischen neu gestartet (nach dem Fehler einer anderen Seite), kennt er das
+        Layout nicht mehr: None, ohne als eigener Fehler zu zählen."""
         generation, nr = nummer
-        return (self._anfrage("lesen", None, beginnt if boxen else None, None, dict(lesen=nr, boxen=boxen), generation)
+        return (self._anfrage("lesen", None, beginnt if boxen else None, None, dict(lesen=nr, boxen=boxen, weiter=weiter), generation)
                 or {}).get("bloecke")
 
     def _anfrage(self, art, rgb, beginnt, startet, nachricht=None, generation=None):
@@ -1760,8 +1818,10 @@ class VLDienst(PaddleDienst):
                     return None
                 self.failures += 1
                 self._stop()
-                more = " – weitere Seiten ohne VL" if self.failures >= MAX_FAILURES else ""
-                self.log(f"  Hinweis: PaddleOCR-VL ({e}): Seite ohne VL gelesen{more}.\n")
+                more = " – weitere Seiten ohne VL" if self.failures >= MAX_FAILURES else \
+                    " – weiter mit PaddleOCR-VL" if self.liest == "Qwen" else ""
+                self.log(f"  Hinweis: {self.liest} ({e}): Seite ohne VL gelesen{more}.\n")
+                self.ohne_qwen = True
                 return None
             finally:
                 if path is not None:
@@ -2079,11 +2139,11 @@ class Lesedienste:
         d = self._vl_dienst()
         return d.layout(rgb, beginnt=beginnt, startet=startet) if d is not None else None
 
-    def vl_lesen(self, nummer, boxen, beginnt=None):
+    def vl_lesen(self, nummer, boxen, beginnt=None, weiter=False):
         """Wie VLDienst.lesen (zweiter Schritt, beim selben Dienst)."""
         with self.lock:
             d = self.vl_dienst
-        return d.lesen(nummer, boxen, beginnt=beginnt) if d is not None else None
+        return d.lesen(nummer, boxen, beginnt=beginnt, weiter=weiter) if d is not None else None
 
     def vl_vorstarten(self):
         """PaddleOCR-VL schon jetzt im Hintergrund starten (lädt sein Modell), während das Programm die ersten Seiten

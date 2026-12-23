@@ -10,10 +10,11 @@ Die Oberfläche ist an macOS-Programme angelehnt (macui.py): Kopfzeile mit den A
 Darstellung (über das Zahnrad ausblendbar), unten Status, Fortschritt (nur während der Erkennung) und Details.
 """
 
-__version__ = "1.1.4"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
+__version__ = "1.2.0"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
 
 import atexit
 import base64
+import gc
 import json
 import os
 import queue
@@ -41,7 +42,7 @@ SETTINGS_FILE = engine.HERE / "einstellungen.json"     # liegt neben der .exe (p
 # ohne PaddleOCR bleibt der Schalter ohne Wirkung, und wer ihn abschaltet, behält das über die Einstellungsdatei.
 DEFAULTS = {"suffix": "_OCR", "fast": False, "auto_rotate": True, "open_folder": True, "folien": True,
             "fraktur": "auto", "formeln": True,                  # Formeln erkennen (im Folienmodus, PP-FormulaNet)
-            "vl": True,                                      # Handschrift mit Grafikkarte (PaddleOCR-VL, wenn eingerichtet)
+            "vl": True,                                      # Handschrift mit Grafikkarte (Qwen, wenn eingerichtet)
             "auto_save": True,                               # Ergebnis gleich neben dem Original speichern
             "settings_open": True,                           # Einstellungen sichtbar (oder eingeklappt)
             "last_open_dir": "", "last_export_dir": "", "geometry": "",
@@ -223,12 +224,14 @@ FOLIEN_HELP = ("Liest Bilder auf Folien zusätzlich mit PaddleOCR – deutlich g
                "und Zahlen, aber etwa doppelt so langsam (Folien ohne Bildtext nicht).")
 FORMELN_HELP = ("Erkennt Formeln, auch handgeschriebene, und schreibt sie lesbar in die Textebene, z.B. "
                 "√(5² + 2²) = √29 statt zerlegter Zeichen. Nur im Folienmodus; kostet etwa 8 s je Formel.")
-VL_HELP = ("Liest Seiten mit eigenem Bildinhalt (Scans, Fotos, Bilder auf Folien) zusätzlich mit dem Modell PaddleOCR-VL "
-           "auf der NVIDIA-Grafikkarte und übernimmt dessen Text, wo er deutlich weniger Unsinn enthält – vor allem bei "
-           "Handschrift. Die Formeln liest dann ebenfalls die Grafikkarte – mit denselben Modellen, aber viel schneller. "
-           "Nur im Folienmodus; der Start dauert etwa eine Minute, dann etwa 20 s je Seite.")
-VL_FEHLT = ("Nicht eingerichtet: grafikkarte_einrichten.cmd im Programmordner starten (lädt gut 6 GB, braucht Python "
-            "3.12). Danach liest das Programm Handschrift zusätzlich mit PaddleOCR-VL auf der Grafikkarte.")
+VL_HELP = ("Liest Seiten mit Handschrift (Scans, Fotos, Bilder auf Folien) zusätzlich mit dem Modell Qwen auf der "
+           "NVIDIA-Grafikkarte und übernimmt dessen Text, wo er weniger Unsinn enthält. Auch die Formeln und die Zeilen von "
+           "PaddleOCR liest dann die Grafikkarte, viel schneller als der Prozessor. Nur im Folienmodus; Seiten mit Handschrift "
+           "brauchen etwa 20 bis 40 s.")
+VL_NACHLADEN = (" Noch liest das ältere Modell PaddleOCR-VL: Für Qwen grafikkarte_einrichten.cmd im Programmordner noch einmal "
+                "starten (lädt knapp 8 GB).")
+VL_FEHLT = ("Nicht eingerichtet: grafikkarte_einrichten.cmd im Programmordner starten (lädt gut 12 GB, braucht Python 3.12). "
+            "Danach liest das Programm Handschrift zusätzlich mit dem Modell Qwen auf der Grafikkarte.")
 # Hilfetexte hinter dem „ⓘ“ der Einstellungen (Hinweis beim Überfahren, Klick klappt sie unter der Einstellung auf)
 ACCURACY_INFO = f"Maximal: {ACCURACY_HELP[False]}\nSchnell: {ACCURACY_HELP[True]}"
 FRAKTUR_INFO = "\n".join(f"{name}: {FRAKTUR_HELP[k]}" for k, name in (("auto", "Auto"), ("immer", "Immer"),
@@ -294,9 +297,13 @@ class Arbeitsliste(tk.Canvas):
 
 
 class App(tk.Tk):
+    AUFRAEUMEN = 3000               # ms zwischen zwei Durchläufen der Speicherbereinigung (_aufraeumen)
+
     def __init__(self):
         ui.dpi_aware()
         super().__init__()
+        gc.disable()
+        self._aufraeumen()
         self.settings = load_settings()
         dark = self.settings.get("dark")
         ui.set_theme(ui.system_dark() if dark is None else dark)      # ohne eigene Wahl: wie Windows
@@ -534,7 +541,8 @@ class App(tk.Tk):
             if self.formeln_ok:             # nur mit den Formelmodellen
                 self._zeile(g, "formeln", "Formeln erkennen", FORMELN_HELP, lambda p: ui.Toggle(p, self.var_formeln))
             if self.vl_ok:                  # nur mit der Umgebung "paddle_gpu" (grafikkarte_einrichten.cmd)
-                self._zeile(g, "vl", "Handschrift mit Grafikkarte", VL_HELP, lambda p: ui.Toggle(p, self.var_vl))
+                self._zeile(g, "vl", "Handschrift mit Grafikkarte",
+                            VL_HELP if folienmodus.qwen() else VL_HELP + VL_NACHLADEN, lambda p: ui.Toggle(p, self.var_vl))
             elif folienmodus.nvidia_da():   # Hinweis nur, wo es eine NVIDIA-Karte gibt
                 self._zeile(g, "vl", "Handschrift mit Grafikkarte", VL_FEHLT,
                             lambda p: self._label(p, "nicht eingerichtet", 9, color=ui.TEXT3), color=ui.TEXT3)
@@ -1284,6 +1292,14 @@ class App(tk.Tk):
                     formeln=bool(self.var_formeln.get()), vl=bool(self.var_vl.get()))
         save = (self.var_suffix.get() or "_OCR") if self.var_auto_save.get() else None
         threading.Thread(target=self.worker, args=(todo, opts, save), daemon=True).start()
+
+    def _aufraeumen(self):
+        """Pythons Speicherbereinigung läuft nur hier, im Thread des Fensters. Von selbst liefe sie in dem Thread, der gerade etwas
+        anlegt – räumt sie in einem Arbeits-Thread alte Tk-Variablen ab (nach einem Designwechsel etwa), fragt sie dafür den
+        Thread des Fensters; wartet der gerade auf den Arbeits-Thread (Start der Erkennung, eine gemeinsame Sperre), steht das
+        Programm (so gesehen im Fenstertest am 2026-12-23). Kostet etwa 12 ms."""
+        gc.collect()
+        self.after(self.AUFRAEUMEN, self._aufraeumen)
 
     def worker(self, todo, opts, save=None):
         """Erkennung im Hintergrund. save: Zusatz für das automatische Speichern neben dem Original (None: aus)."""

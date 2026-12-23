@@ -2502,6 +2502,9 @@ VL_OHNE = frozenset({"table", "image", "chart", "seal", "header_image", "footer_
 VL_WENIGER = 0.2              # ein Block ersetzt, wenn er so viel weniger Unsinn liest (Anteil der Buchstabenwörter) ...
 VL_WENIGER_MIN = 2            # ... mindestens so viel weniger ...
 VL_GUELTIG_BLEIBT = 0.8       # ... und dabei mindestens so viele gültige Wörter wie das Programm
+VL_SEITENREGEL = True         # auf Seiten mit Handschrift (_vl_lesen) genügt für die übrigen Textblöcke _vl_genuegt
+VL_SEITE_MIN, VL_SEITE_ANTEIL = 3, 0.10   # Seite aus vielen kurzen Blöcken: so viel weniger Unsinn insgesamt (Wörter, Anteil), ...
+VL_SEITE_BEHOBEN = 0.5        # ... und mindestens so viel vom Unsinn ihrer Textblöcke behoben (_vl_seite_ganz)
 VL_FORMEL = frozenset({"display_formula", "inline_formula"})   # Formelblöcke von PaddleOCR-VL (s. _vl_einsetzen)
 VL_WIEDER = re.compile(r"(.{2,40}?)\1{3,}", re.S)   # das Modell lief im Kreis (auf einer Bildschirmseite 2000 Wörter)
 # Formelschreibweise (wie test/pruefstand.formelzeichen): griechische Buchstaben, Hoch-/Tiefzeichen, Wurzel, Summe, Akzent,
@@ -2530,17 +2533,17 @@ def _vl_lesen(dienst, rgb, rahmen, px_per_pt, img_rot, pimg, report, words):
     """Textblöcke der Seite von PaddleOCR-VL -> ([(Zeilen lesbaren Texts, Rechteck, Art)] in Anzeige-Koordinaten (pt,
     gedreht wie das Bild für PaddleOCR), Lage) – ohne die Arten VL_OHNE und ohne Blöcke, in denen das Modell im Kreis
     lief.
-    In zwei Schritten: erst nur das Layout der Seite (unter einer Sekunde), gelesen werden dann nur die Blöcke, die die
-    Lesung des Programms (words: fertig, mit PaddleOCR und Formeln) überhaupt ersetzen könnten (_vl_kann_ersetzen), und –
-    nur wenn es solche gibt – alle Formelblöcke. Alle anderen verwirft _vl_einsetzen ohnehin; ihre Lesung kostete
-    nur Zeit, auf dicht bedruckten Seiten über eine Minute je Seite (Entwicklungsseiten aus Moodle, 2026-12-15: nötig
+    In Schritten: erst nur das Layout der Seite (unter einer Sekunde), dann die Blöcke, die die Lesung des Programms (words:
+    fertig, mit PaddleOCR und Formeln) für sich ersetzen könnten (_vl_kann_ersetzen), und nur wenn einer davon ersetzt – also
+    auf Seiten mit Handschrift – die übrigen Text- und Formelblöcke. Alles andere verwirft _vl_einsetzen ohnehin; es zu lesen
+    kostete nur Zeit, auf dicht bedruckten Seiten über eine Minute je Seite (Entwicklungsseiten aus Moodle, 2026-12-15: nötig
     waren 7 % der erzeugten Zeichen, auf 41 von 55 Seiten kein Block). Das Modell liest jeden Block für sich: Ein Block
     liest sich allein genau wie in der ganzen Seite (geprüft)."""
     report("v", 0.0, "wartet auf die Grafikkarte")
     t0 = time.perf_counter()
     lay = dienst.vl_layout(rgb[rahmen[1]:rahmen[3], rahmen[0]:rahmen[2]] if rahmen else rgb,
-                           beginnt=lambda: report("v", 0.0, "PaddleOCR-VL: Layout", uhr=True, ort="gpu"),
-                           startet=lambda: report("v", 0.0, "PaddleOCR-VL startet (lädt sein Modell)", ort="gpu"))
+                           beginnt=lambda: report("v", 0.0, "Handschrift suchen", uhr=True, ort="gpu"),
+                           startet=lambda: report("v", 0.0, "Handschrift-Modell startet", ort="gpu"))
     if not lay:
         ZEITEN.seit("vl", t0)
         return []
@@ -2552,21 +2555,40 @@ def _vl_lesen(dienst, rgb, rahmen, px_per_pt, img_rot, pimg, report, words):
     def rechteck(box):
         return pymupdf.Rect((box[0] + ox) / px_per_pt, (box[1] + oy) / px_per_pt,
                             (box[2] + ox) / px_per_pt, (box[3] + oy) / px_per_pt)
-    lesen = [box for art, box in layout if art not in VL_OHNE and _vl_kann_ersetzen(_vl_alt(words, rechteck(box), hin))]
-    if lesen:                                          # (auch ein Formelblock ersetzt für sich, s. _vl_einsetzen)
-        lesen += [box for art, box in layout if art in VL_FORMEL and box not in lesen]
-    roh = dienst.vl_lesen(nummer, lesen, beginnt=lambda: report("v", 0.0, "PaddleOCR-VL liest", uhr=True, ort="gpu"))
+
+    def lies(boxen, weiter=False):
+        roh = dienst.vl_lesen(nummer, boxen, weiter=weiter,
+                              beginnt=lambda: report("v", 0.0, "Handschrift lesen", uhr=True, ort="gpu"))
+        out = []
+        for art, box, t in roh or []:
+            if art in VL_OHNE or VL_WIEDER.search("".join(t.split())):
+                continue
+            zeilen = folienmodus.vl_zeilen(t)
+            if zeilen:
+                out.append((zeilen, rechteck(box), art))
+        return out
+
+    def paar(zeilen, r):                               # (Wörter des Programms, Wörter des Modells) in einem Block
+        return _vl_alt(words, r, hin), [t for z in zeilen for t in z.split()]
+    alt = [(art, box, _vl_alt(words, rechteck(box), hin)) for art, box in layout if art not in VL_OHNE]
+    # 1. die Blöcke, die für sich ersetzen könnten (auch ein Formelblock kann das, s. _vl_einsetzen). Ersetzt einer, ist es eine
+    #    Seite mit Handschrift
+    gelesen = [box for _, box, a in alt if _vl_kann_ersetzen(a)]
+    out = lies(gelesen, weiter=True) if gelesen else []
+    handschrift = any(_vl_ersetzt(*paar(z, r)) for z, r, _ in out)
+    # 2. sonst: Ist der Unsinn über viele kurze Blöcke verteilt (Überschriften, Stichpunkte), die Seite als Ganzes beurteilen
+    if VL_SEITENREGEL and not handschrift:
+        unsinnig = [(box, a) for art, box, a in alt if art not in VL_FORMEL and _vl_unsinn(_vl_zusammen(a))]
+        noetig = max(VL_SEITE_MIN, VL_SEITE_ANTEIL * sum(1 for _, _, a in alt for t in _vl_zusammen(a) if _vl_wortartig(t)))
+        if sum(_vl_unsinn(_vl_zusammen(a)) for _, a in unsinnig) >= noetig:
+            rest = [box for box, _ in unsinnig if box not in gelesen]
+            out += lies(rest, weiter=True) if rest else []
+            gelesen += rest
+            handschrift = _vl_seite_ganz([paar(z, r) for z, r, art in out if art not in VL_FORMEL], noetig)
+    # 3. auf Seiten mit Handschrift zählen auch die übrigen Textblöcke (_vl_genuegt) und alle Formelblöcke
+    out += lies([box for art, box, _ in alt if handschrift and box not in gelesen and (VL_SEITENREGEL or art in VL_FORMEL)])
     ZEITEN.seit("vl", t0)
-    if not roh:
-        return []
-    out = []
-    for art, box, t in roh:
-        if art in VL_OHNE or VL_WIEDER.search("".join(t.split())):
-            continue
-        zeilen = folienmodus.vl_zeilen(t)
-        if zeilen:
-            out.append((zeilen, rechteck(box), art))
-    return out, (img_rot, w0, h0)
+    return (out, (img_rot, w0, h0), handschrift) if out else []
 
 
 def _vl_zusammen(ts):
@@ -2640,6 +2662,29 @@ def _vl_ersetzt(alt, neu):
             and gueltig_neu >= VL_GUELTIG_BLEIBT * gueltig_alt)
 
 
+def _vl_seite_ganz(paare, noetig):
+    """Handschrift, obwohl kein Block für sich ersetzt? Eine Seite aus vielen kurzen Blöcken (Überschriften, Stichpunkte) hat je
+    Block nur ein, zwei Lesefehler – zu wenig für _vl_ersetzt. Dann zählen ihre Blöcke zusammen: Das Modell muss mindestens die
+    Hälfte ihres Unsinns zu gültigen Wörtern machen, insgesamt mindestens noetig Wörter, und darf keine gültigen verlieren.
+    paare: [(Wörter des Programms, Wörter des Modells)] der Textblöcke. Simulation 2026-12-23: Heftseiten 533 -> 541 von 611
+    Handschriftwörtern, auf den Entwicklungsseiten sonst nichts geändert."""
+    paare = [(a, n) for a, n in ((_vl_zusammen(a), _vl_zusammen(n)) for a, n in paare) if _vl_unsinn(a)]
+    alt, neu = sum(_vl_unsinn(a) for a, _ in paare), sum(_vl_unsinn(n) for _, n in paare)
+    return (alt - neu >= max(noetig, VL_SEITE_BEHOBEN * alt) and
+            sum(lexicon.is_valid(t) for _, n in paare for t in n) >= sum(lexicon.is_valid(t) for a, _ in paare for t in a))
+
+
+def _vl_genuegt(alt, neu):
+    """Reicht die Lesung eines Textblocks auf einer Seite, die sicher Handschrift enthält (ein anderer Block ersetzt nach
+    _vl_ersetzt)? Dort liest das Modell fast immer besser, auch wo der Unsinn nur gleich bleibt (kurze Zeilen, Überschriften,
+    falsch gelesene gültige Wörter): nicht mehr Unsinn und kaum weniger gültige Wörter genügen. Simulation 2026-12-23
+    (84 Entwicklungs- und 13 Heftseiten): Handschrift 829 -> 893 von 1017 Wörtern, die übrigen 5102 Wörter unverändert; auf allen
+    Seiten angewandt verlor Druck 13 Wörter und gewann 50 falsche."""
+    alt, neu = _vl_zusammen(alt), _vl_zusammen(neu)
+    return (_vl_unsinn(neu) <= _vl_unsinn(alt)
+            and sum(1 for t in neu if lexicon.is_valid(t)) >= VL_GUELTIG_BLEIBT * sum(1 for t in alt if lexicon.is_valid(t)))
+
+
 def _vl_alte_zeilen(drin):
     """Wörter des Programms in einem Block [(Wort, Box)] -> alte Zeilen [[Mitte, [(Wort, Box), …]], …] (nach der Mitte)"""
     hoehe = sorted(b.height for _, b in drin)[len(drin) // 2] if drin else 0
@@ -2663,7 +2708,7 @@ def _vl_einsetzen(words, weights, vl):
     verteilt (die Zeilen teilen sich die Höhe des Blocks)."""
     if not vl or not vl[0]:
         return words, weights
-    bloecke, (img_rot, w0, h0) = vl
+    bloecke, (img_rot, w0, h0), *seite = vl
     shown_w, shown_h = (h0, w0) if img_rot in (90, 270) else (w0, h0)
     hin = _vl_hin(img_rot, w0, h0)                     # Wort -> Box in Anzeige-Koordinaten
 
@@ -2678,11 +2723,11 @@ def _vl_einsetzen(words, weights, vl):
         alt = _vl_alt(words, rect, hin)                # (wie in _vl_lesen bei der Wahl der Blöcke)
         neu = [t for z in zeilen for t in z.split()]
         plan.append((i, zeilen, rect, art[0] if art else "", alt, neu, _vl_ersetzt(alt, neu)))
-    handschrift = any(p[6] for p in plan)
+    handschrift = any(p[6] for p in plan) or any(seite)   # (seite: Urteil von _vl_lesen über die ganze Seite)
     out = list(words)
     for i, zeilen, rect, art, alt, neu, ja in plan:
-        if not ja and not (handschrift and art in VL_FORMEL
-                           and _vl_unsinn(_vl_zusammen(neu)) <= _vl_unsinn(_vl_zusammen(alt))):
+        if not ja and not (handschrift and (_vl_unsinn(_vl_zusammen(neu)) <= _vl_unsinn(_vl_zusammen(alt)) if art in VL_FORMEL
+                                            else VL_SEITENREGEL and _vl_genuegt(alt, neu))):
             continue
         drin = im_block(out, rect)
         alt_zeilen = _vl_alte_zeilen(drin)
@@ -3676,7 +3721,7 @@ class Stufenzeiten:
     Parallel bearbeitete Seiten werden addiert (die Summe kann daher die Wanduhrzeit übersteigen)."""
     NAMEN = (("render", "Rendern"), ("s1", "Hauptlesung"), ("osd", "Ausrichtung/Schrift"), ("s2", "Nachlese"),
              ("nach", "Nachbearbeitung"), ("bereiche", "Fraktur/Entzerren"), ("p_warten", "Warten auf PaddleOCR"),
-             ("p", "PaddleOCR"), ("formeln", "Formeln"), ("vl", "PaddleOCR-VL"), ("abgleich", "Abgleich"),
+             ("p", "PaddleOCR"), ("formeln", "Formeln"), ("vl", "Handschrift"), ("abgleich", "Abgleich"),
              ("vorlage", "Folienvorlage"),
              ("schreiben", "Textebene"),
              ("speichern", "Speichern"))
@@ -3729,7 +3774,7 @@ class Fortschritt:
     Früher kannte die Seite die Dienste nicht vorab (Hochformat) und zählte alle drei als einen Teil, dessen Uhr bei
     jedem Dienst neu anlief: Seiten standen dann während Formeln, VL und PaddleOCR bei 99 %."""
     ERWARTET = {"s1": 3.0, "s2": 2.0, "f": 8.0, "v": 20.0, "p": 5.0}   # s je Teil (A4-Seite, mittlerer Rechner)
-    TEXT = {"s1": "Hauptlesung", "s2": "Nachlese", "f": "Formeln", "v": "PaddleOCR-VL", "p": "PaddleOCR"}
+    TEXT = {"s1": "Hauptlesung", "s2": "Nachlese", "f": "Formeln", "v": "Handschrift", "p": "PaddleOCR"}
     DIENSTE = ("f", "v", "p")         # Teile in einem Lesedienst: ihre Dauer zählt erst, wenn er die Seite liest
 
     def __init__(self):

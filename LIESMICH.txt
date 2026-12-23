@@ -1,6 +1,6 @@
 ﻿PDF-OCR – Texterkennung für PDF-Dateien (portable Version)
 ============================================================
-Version 1.1.4
+Version 1.2.0
 
 Starten
   Doppelklick auf PDF-OCR.exe. Es muss nichts installiert werden – der Ordner kann
@@ -105,42 +105,48 @@ Formeln (im Folienmodus)
   statt 47 Minuten, 117 davon Wort für Wort gleich (auf einer kippte ein Formelbereich genau an der Mindestsicherheit,
   weil die Grafikkarte minimal anders rechnet). Startet sie nicht oder scheitert sie, liest der Prozessor die Formeln.
 
-Handschrift mit der Grafikkarte (optional, PaddleOCR-VL)
-  Für Hefte und Mitschriften: Seiten mit eigenem Bildinhalt (Scans, Fotos, Bilder auf Folien) liest zusätzlich das
-  Modell PaddleOCR-VL-1.8 (mit der Seitenaufteilung PP-DocLayoutV4) auf einer NVIDIA-Grafikkarte, Block für Block.
+Handschrift mit der Grafikkarte (optional, Qwen)
+  Für Hefte und Mitschriften, auch digitale Notizen mit heller Schrift auf dunklem Grund: Seiten mit eigenem Bildinhalt
+  (Scans, Fotos, Bilder auf Folien) teilt das Modell PP-DocLayoutV4 auf einer NVIDIA-Grafikkarte in Blöcke, und das
+  Modell Qwen3.5-9B (auf 4 Bit verkleinert, ausgeführt von llama.cpp) schreibt Blöcke ab, in denen die Lesung des
+  Programms Unsinn enthält. Alles rechnet auf diesem Rechner, nichts geht ins Internet.
   Ein Textblock des Modells ersetzt die Wörter des Programms, wenn er deutlich weniger Unsinn enthält und die
-  gültigen Wörter behält; Tabellen, Bilder, Diagramme und Blöcke, in denen sich das Modell wiederholt, bleiben beim
-  Programm. Formeln des Modells gelten ebenso, wo sie deutlich weniger Unsinn enthalten, und sonst nur auf Seiten,
-  auf denen es schon Text ersetzt. Gemessen an Heftseiten: Handschrift 207 -> 289 von 406 Wörtern richtig;
-  gedruckter Text, Tabellen und Bildschirmfotos unverändert.
-  Unabhängig geprüft an vier vorher unberührten Dateien (34 Seiten, Regeln dort nicht entwickelt): von 27
-  geänderten Stellen 18 besser, 2 schlechter, 7 gleich oder unklar; an zurückgehaltenen Vorlesungsfolien gleich
-  viele richtige Wörter und kein zusätzlicher Unsinn. Bekannt: Das Modell schreibt manchmal das richtige Wort, wo im
-  Heft ein falsch geschriebenes steht, und tiefgestellte Zeichen mit Unterstrich (v_0).
-  Zeit: Der Start des Modells dauert etwa eine Minute (beim ersten Mal länger); er beginnt gleich am Anfang des
-  Laufs, während das Programm die ersten Seiten liest. Gestartet wird einmal je Lauf: Bei mehreren Dateien bleibt
-  das Modell für alle geladen. Je Seite mit Bildinhalt bestimmt das Modell zuerst nur die Blöcke und liest dann nur
-  die, die es überhaupt ersetzen könnte (dort enthält die Lesung des Programms deutlich Unsinn), und wenn es solche
-  gibt, auch die Formeln: dasselbe Ergebnis wie beim Lesen aller Blöcke (bis Version 1.1.2), aber gedruckte Seiten
-  gehen viel schneller; Seiten mit Handschrift brauchen wie bisher im Mittel etwa 20 Sekunden (gemessen mit einer
-  RTX 4060 Ti). Die Formeln liest dann ebenfalls die Grafikkarte, viel
-  schneller als der Prozessor (siehe "Formeln"), und zwar abwechselnd mit der Handschrift: Gleichzeitig bremsten sich
-  beide stark aus, und auf Seiten mit Formeln und Handschrift schwankte das Ergebnis von Lauf zu Lauf (bis Version
-  1.1.1). Auch die Zeilen von PaddleOCR liest dann die Grafikkarte: Gefunden werden sie weiter auf dem Prozessor,
-  gelesen – der teure Teil – auf der Grafikkarte, ohne TF32 gerechnet und damit Wort für Wort wie auf dem Prozessor
-  (je Scan-Seite 2,7 s finden und 1,2 s lesen statt 13,4 s). Gemessen an Folien, Skripten und Heften zusammen: 12
-  statt 15 Minuten mit 1.1.3 (1.1.2: 28); an neuen Scans (35 Seiten): 6 statt 9 Minuten – jeweils Wort für Wort wie
-  die geprüfte Fassung.
-  Scheitert das Modell an einer Seite oder braucht es länger
-  als 5 Minuten, bleibt die Seite ohne PaddleOCR-VL; nach zwei Fehlschlägen liest der Lauf ohne PaddleOCR-VL weiter.
+  gültigen Wörter behält. Kommt das auf einer Seite vor, enthält sie Handschrift: Dann ersetzt das Modell dort auch
+  die übrigen Textblöcke, solange sie nicht mehr Unsinn enthalten, und die Formeln. Gedruckte Seiten bleiben beim
+  Programm, ebenso Tabellen, Bilder, Diagramme und Antworten, in denen sich das Modell wiederholt.
+  Unabhängig gemessen an 24 Seiten fremder Handschrift (offener Datensatz mit Mitschriften aus Schule und Studium, nie
+  zur Entwicklung benutzt), Vergleich mit Version 1.1.4: 1497 statt 1097 von 1717 Wörtern richtig (87 statt 64 %),
+  dabei 234 statt 630 falsche; 18 Seiten besser, 6 gleich, keine schlechter. Gegenprobe an 40 gedruckten Seiten aus 25
+  fremden Dokumenten: 39 Wort für Wort gleich, eine besser. An den eigenen Testseiten 362 statt 289 von 406
+  handgeschriebenen Wörtern richtig; Tabellen, Diagramme und Bildschirmfotos unverändert.
+  Bekannt: Das Modell schreibt manchmal das richtige Wort, wo im Heft ein falsch geschriebenes steht, und
+  tiefgestellte Zeichen mit Unterstrich (v_0). Handschrift in Tabellen liest weiter das Programm allein. Enthält
+  dessen Lesung einer Seite kaum erkennbaren Unsinn, bleibt es dabei, auch wenn das Modell einzelne Wörter besser läse.
+  Zeit: Das Modell ist nach etwa 10 Sekunden bereit (das frühere PaddleOCR-VL brauchte eine Minute); es startet gleich
+  am Anfang des Laufs und bleibt für alle Dateien geladen. Seiten mit Handschrift brauchen im Mittel etwa 22 Sekunden,
+  Seiten voller Formeln etwa eine Minute (gemessen mit einer RTX 4060 Ti); gedruckte Seiten kosten kaum mehr als mit
+  Version 1.1.4. Es liest einen Block nach dem anderen: Vier zugleich gingen schneller, dann schwankte das Ergebnis aber
+  von Lauf zu Lauf. Passt das Modell nicht ganz in den freien Grafikspeicher, rechnet ein Teil auf dem Prozessor: mit
+  7,5 GB frei gleich schnell, mit 4,6 GB halb so schnell.
+  Die Formeln liest dann ebenfalls die Grafikkarte, viel schneller als der Prozessor (siehe "Formeln"), und zwar
+  abwechselnd mit der Handschrift: Gleichzeitig bremsten sich beide stark aus. Auch die Zeilen von PaddleOCR liest
+  dann die Grafikkarte: Gefunden werden sie weiter auf dem Prozessor, gelesen – der teure Teil – auf der
+  Grafikkarte, ohne TF32 gerechnet und damit Wort für Wort wie auf dem Prozessor (je Scan-Seite 2,7 s finden und
+  1,2 s lesen statt 13,4 s).
+  Scheitert Qwen an einer Seite oder startet es nicht, liest das ältere Modell PaddleOCR-VL weiter, falls es von einer
+  Einrichtung vor Version 1.2.0 noch da ist, sonst das Programm ohne beide; das Protokoll nennt den Grund.
   Einrichten: grafikkarte_einrichten.cmd im Programmordner starten (Internetverbindung nötig). Das Skript legt den
-  Ordner "paddle_gpu" neben dem Programm an, lädt PaddlePaddle für CUDA 12.6 mit den Bibliotheken von NVIDIA und
+  Ordner "paddle_gpu" neben dem Programm an und lädt PaddlePaddle für CUDA 12.6 mit den Bibliotheken von NVIDIA und
   PaddleOCR (gut 4 GB, genau die getesteten Versionen aus grafikkarte_versionen.txt; PaddlePaddle vom Paketserver
-  von PaddlePaddle, alles andere von pypi.org) und die Modelle (knapp 2 GB, nach paddle_gpu\modelle) und liest zum
-  Schluss eine Probe. Voraussetzungen: eine NVIDIA-Grafikkarte mit aktuellem Treiber und Python 3.12 (64 Bit) –
-  fehlt es, bietet das Skript an, es mit winget zu installieren. Die Einrichtung gilt nur für diesen Rechner; eine
-  abgebrochene Installation setzt das Skript beim nächsten Start fort. Danach erscheint in den Einstellungen der
-  Schalter "Handschrift mit Grafikkarte"; er ist dann eingeschaltet. Ohne Fenster: --folien --vl.
+  von PaddlePaddle, alles andere von pypi.org), das Modell PP-DocLayoutV4 (0,1 GB) sowie Qwen und llama.cpp (knapp
+  8 GB von huggingface.co und github.com, jede Datei mit Prüfsumme) und liest zum Schluss eine Probe.
+  Voraussetzungen: eine NVIDIA-Grafikkarte mit aktuellem Treiber und möglichst 12 GB Speicher (Qwen und die
+  Seitenaufteilung brauchen knapp 9 GB; Spiele vorher schließen), etwa 15 GB freier Platz auf der Festplatte und
+  Python 3.12 (64 Bit) – fehlt es, bietet das Skript an, es mit winget zu installieren. Die Einrichtung gilt nur für
+  diesen Rechner; eine abgebrochene Installation setzt das Skript beim nächsten Start fort. Danach erscheint in den
+  Einstellungen der Schalter "Handschrift mit Grafikkarte"; er ist dann eingeschaltet. Ohne Fenster: --folien --vl.
+  Schon vor Version 1.2.0 eingerichtet? Das Skript noch einmal starten: Es lädt nur Qwen nach. Bis dahin liest
+  PaddleOCR-VL wie bisher.
   Entfernen: Ordner "paddle_gpu" löschen.
 
 Alte Drucke in Fraktur
@@ -190,8 +196,8 @@ Enthaltene Software und Lizenzen
     vcruntime140.dll, vcruntime140_1.dll.
     Die Umgebung wurde mit quellcode\paddle_einrichten.cmd aus den Paketversionen in quellcode\paddle_versionen.txt
     eingerichtet.
-  - Optional, nicht enthalten: PaddlePaddle für CUDA, PaddleOCR, PaddleX und die Modelle PaddleOCR-VL-1.8 und
-    PP-DocLayoutV4 (Apache-2.0) mit den CUDA-Bibliotheken von NVIDIA (NVIDIA-Lizenz), von grafikkarte_einrichten.cmd
-    geladen
+  - Optional, nicht enthalten: PaddlePaddle für CUDA, PaddleOCR, PaddleX, das Modell PP-DocLayoutV4 und Qwen3.5-9B
+    (Apache-2.0; als GGUF von Unsloth), llama.cpp (MIT) mit den CUDA-Bibliotheken von NVIDIA (NVIDIA-Lizenz), von
+    grafikkarte_einrichten.cmd geladen
   Der Quellcode dieses Programms liegt im Ordner "quellcode". Wegen PyMuPDF (AGPL) gilt:
   Wer das Programm weitergibt, muss den Quellcode mitgeben – er ist hier enthalten.

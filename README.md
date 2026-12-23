@@ -2,8 +2,8 @@
 
 > **English:** PDF-OCR is a portable Windows program that makes scanned PDFs searchable by laying an invisible
 > text layer over the pages. It is tuned for German documents (Tesseract with German dictionaries, Fraktur) and
-> also reads lecture slides, handwriting and formulas with PaddleOCR (optionally PaddleOCR-VL on an NVIDIA GPU for
-> handwriting, which then also reads the formulas much faster). It runs offline without installation; the
+> also reads lecture slides, handwriting and formulas with PaddleOCR (optionally Qwen3.5-9B on an NVIDIA GPU for
+> handwriting; the GPU then also reads the formulas much faster). It runs offline without installation; the
 > user interface and the manual are in German. Download the ZIP from
 > [Releases](https://github.com/Syntroxx/PDF-OCR/releases/latest), unpack it and start `PDF-OCR.exe`.
 > License: GNU AGPL-3.0.
@@ -17,11 +17,12 @@ Seiten, so dass sich der Text suchen, markieren und kopieren lässt. Das Aussehe
   zusätzlich PaddleOCR; beide Lesungen werden Wort für Wort abgeglichen.
 - **Formeln** (im Folienmodus): Formeln, auch handgeschriebene, kommen als lesbarer Text in die Textebene,
   z. B. `√(5² + 2²) = √29` statt zerlegter Zeichen (PP-DocLayout und PP-FormulaNet).
-- **Handschrift mit Grafikkarte** (optional, im Folienmodus): Auf einer NVIDIA-Grafikkarte liest zusätzlich
-  PaddleOCR-VL die Seiten; sein Text ersetzt Blöcke, in denen er deutlich weniger Unsinn enthält, vor allem
-  Handschrift. Die Formeln liest dann ebenfalls die Grafikkarte, mit denselben Modellen viel schneller, und die
-  Zeilen, die PaddleOCR auf dem Prozessor findet – Wort für Wort wie auf dem Prozessor, aber etwa zehnmal so schnell.
-  `grafikkarte_einrichten.cmd` richtet es ein (gut 6 GB aus dem Internet).
+- **Handschrift mit Grafikkarte** (optional, im Folienmodus): Auf einer NVIDIA-Grafikkarte schreibt zusätzlich
+  Qwen3.5-9B (in llama.cpp, auf dem eigenen Rechner) Hefte und Mitschriften ab; sein Text ersetzt Blöcke, in denen das
+  Programm Unsinn liest. Unabhängig gemessen an 24 Seiten fremder Handschrift: 87 statt 64 % der Wörter richtig, dabei
+  weniger als halb so viele falsche. Gedruckte Seiten bleiben unverändert beim Programm. Die Formeln liest dann ebenfalls die
+  Grafikkarte, mit denselben Modellen viel schneller, und die Zeilen, die PaddleOCR auf dem Prozessor findet.
+  `grafikkarte_einrichten.cmd` richtet es ein (gut 12 GB aus dem Internet, möglichst 12 GB Grafikspeicher).
 - **Fraktur:** Alte Drucke in gebrochener Schrift erkennt das Programm selbst und liest sie mit einem eigenen Modell.
 - Keine Installation, kein Internet: läuft auch vom USB-Stick (die Grafikkarten-Erweiterung wird eingerichtet).
 

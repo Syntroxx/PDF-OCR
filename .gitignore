@@ -18,6 +18,7 @@
 !/paddle_einrichten.cmd
 !/paddle_versionen.txt
 !/vl_leser.py
+!/qwen_holen.py
 !/grafikkarte_einrichten.cmd
 !/grafikkarte_versionen.txt
 !/glyphless.ttf

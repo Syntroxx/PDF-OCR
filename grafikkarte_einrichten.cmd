@@ -1,10 +1,12 @@
 @echo off
 rem Richtet "Handschrift mit Grafikkarte" ein: eine eigene Python-Umgebung mit PaddlePaddle für NVIDIA-Grafikkarten
-rem (CUDA 12.6) und PaddleOCR-VL im Ordner "paddle_gpu" neben PDF-OCR.exe. Lädt gut 4 GB Pakete aus dem Internet
-rem (PaddlePaddle vom Paketserver paddlepaddle.org.cn, alles andere von pypi.org) und die Modelle PaddleOCR-VL-1.8 und
-rem PP-DocLayoutV4 (knapp 2 GB) nach paddle_gpu\modelle; zum Schluss liest es eine Probe auf der Grafikkarte.
-rem Voraussetzungen: eine NVIDIA-Grafikkarte mit aktuellem Treiber und Python 3.12 (64 Bit). Fehlt Python, bietet das
-rem Skript an, es mit winget zu installieren.
+rem (CUDA 12.6) und PaddleOCR im Ordner "paddle_gpu" neben PDF-OCR.exe. Lädt gut 4 GB Pakete aus dem Internet
+rem (PaddlePaddle vom Paketserver paddlepaddle.org.cn, alles andere von pypi.org), das Modell PP-DocLayoutV4 für die
+rem Seitenaufteilung (0,1 GB, nach paddle_gpu\modelle) und Qwen3.5-9B zum Lesen der Handschrift mit llama.cpp (knapp
+rem 8 GB von huggingface.co und github.com, nach paddle_gpu\qwen); zum Schluss liest es eine Probe auf der Grafikkarte.
+rem Voraussetzungen: eine NVIDIA-Grafikkarte mit mindestens 12 GB Speicher und aktuellem Treiber und Python 3.12
+rem (64 Bit). Fehlt Python, bietet das Skript an, es mit winget zu installieren.
+rem War "Handschrift mit Grafikkarte" schon vor Version 1.2.0 eingerichtet, lädt es nur nach, was fehlt (Qwen).
 rem Die Umgebung gilt nur für diesen Rechner (sie verweist auf dessen Python): Den Programmordner vorher auf die
 rem Festplatte kopieren. Eine abgebrochene Installation setzt das Skript beim nächsten Start fort.
 rem Entfernen: den Ordner "paddle_gpu" löschen.
@@ -19,6 +21,12 @@ set "LESER=quellcode\vl_leser.py"
 if not exist "%LESER%" set "LESER=vl_leser.py"
 if not exist "%LESER%" (
     echo vl_leser.py fehlt - bitte den ganzen Programmordner zusammen lassen.
+    goto :ende
+)
+set "HOLEN=quellcode\qwen_holen.py"
+if not exist "%HOLEN%" set "HOLEN=qwen_holen.py"
+if not exist "%HOLEN%" (
+    echo qwen_holen.py fehlt - bitte den ganzen Programmordner zusammen lassen.
     goto :ende
 )
 set "NVIDIA="
@@ -75,14 +83,24 @@ paddle_gpu\Scripts\python -c "%STARTPROBE%" >nul 2>nul || (
 )
 
 :modelle
-rem Die Modelle kommen nach paddle_gpu\modelle (aufgebaut wie der PaddleX-Speicher); dort findet das Programm sie.
-rem Die Probe lädt sie beim ersten Mal herunter und liest dann ein Probebild auf der Grafikkarte.
+rem Qwen: feste Versionen, jede Datei mit Prüfsumme (qwen_holen.py); ein abgebrochener Download geht weiter.
 echo.
-echo Lade die Modelle ^(knapp 2 GB, nur beim ersten Mal^) und lese eine Probe auf der Grafikkarte ...
-set "PADDLE_PDX_CACHE_HOME=%~dp0paddle_gpu\modelle"
-paddle_gpu\Scripts\python -I -X utf8 "%LESER%" --probe || (
+echo Lade Qwen zum Lesen der Handschrift ^(knapp 8 GB, nur beim ersten Mal^) ...
+paddle_gpu\Scripts\python -I -X utf8 "%HOLEN%" paddle_gpu\qwen || (
     echo.
-    echo Die Probe ist gescheitert ^(Meldung darüber^). Dieses Skript erneut starten - fehlende Modelle lädt es nach.
+    echo Dieses Skript erneut starten - es lädt weiter, wo es aufgehört hat.
+    goto :ende
+)
+rem Das Modell für die Seitenaufteilung kommt nach paddle_gpu\modelle (aufgebaut wie der PaddleX-Speicher); dort findet das
+rem Programm es. Die Probe lädt es beim ersten Mal herunter und liest dann ein Probebild auf der Grafikkarte.
+echo.
+echo Lese eine Probe auf der Grafikkarte ...
+set "PADDLE_PDX_CACHE_HOME=%~dp0paddle_gpu\modelle"
+set "QWEN=%~dp0paddle_gpu\qwen"
+paddle_gpu\Scripts\python -I -X utf8 "%LESER%" --probe --qwen "%QWEN%\llama-server.exe" "%QWEN%\Qwen3.5-9B-UD-Q4_K_XL.gguf" "%QWEN%\mmproj-F16.gguf" || (
+    echo.
+    echo Die Probe ist gescheitert ^(Meldung darüber^). Läuft gerade ein Spiel oder ein anderes Programm auf der
+    echo Grafikkarte, fehlt oft nur ihr Speicher ^(nötig sind 9 GB^): schließen und dieses Skript erneut starten.
     goto :ende
 )
 echo.
