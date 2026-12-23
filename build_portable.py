@@ -11,12 +11,18 @@ den Erkennungsmodellen aus dessen PaddleX-Speicher (%USERPROFILE%\\.paddlex, dor
 und der Visual-C++-Laufzeit. Auf dem Zielrechner ist dann nichts einzurichten und nichts aus dem Netz zu laden; der Bau
 probiert das mit dem beigelegten Python aus (leeres Benutzerprofil, kein Suchpfad, kein Netz) und bricht sonst ab.
 --ohne-paddle baut die kleine ZIP wie früher: ohne PaddleOCR, mit paddle_einrichten.cmd zum Nachrüsten.
-PaddleOCR-VL für die Grafikkarte (Schalter "Handschrift mit Grafikkarte") liegt nie bei – mit gut 6 GB wäre die ZIP zu
-groß –, sondern grafikkarte_einrichten.cmd im Programmordner richtet es auf dem Zielrechner ein (grafikkarte_versionen.txt).
+Qwen und PaddlePaddle für die Grafikkarte (Schalter "Handschrift mit Grafikkarte") liegen nie bei – mit 10 GB wäre die ZIP
+zu groß –, sondern der Schalter lädt sie auf dem Zielrechner (teile.py, grafikkarte_versionen.txt).
+
+Für PDF-OCR_einrichten.cmd entsteht dasselbe Programm noch einmal in Teilen (teile_packen): PDF-OCR_programm.zip (alles außer dem
+Ordner "paddle"), PDF-OCR_teil_folien.zip und PDF-OCR_teil_formeln.zip. Alle vier ZIPs und PDF-OCR_einrichten.cmd gehören zum
+Release auf GitHub. teile.json nennt Adresse und Prüfsumme der beiden Teile; ein Teil, der sich seit einem früheren Release nicht
+geändert hat, behält dessen Adresse und muss nicht noch einmal hochgeladen werden.
 --nur-pruefwerkzeuge packt nur die Prüfwerkzeuge neu (PDF-OCR_test.zip neben dem ZIP-Ziel), ohne das Programm zu bauen.
 Die fertige ZIP prüft test\\zip_pruefung.py (entpacken, lesen wie auf einem fremden Rechner, Wort für Wort vergleichen).
 """
 
+import hashlib
 import json
 import os
 import re
@@ -36,10 +42,12 @@ FRAKTUR_MODELLE = ("frak2021", "german_print", "deu_latf")   # wie engine.FRAKTU
 VERSION = re.search(r'^__version__ = "(\d+\.\d+\.\d+)"', (HERE / "pdf_ocr.py").read_text(encoding="utf-8"),
                     re.M)[1]                                  # wie pdf_ocr.__version__ (ohne es zu laden)
 NAME = "PDF-OCR"
-SOURCES = ["pdf_ocr.py", "engine.py", "folienmodus.py", "paddle_leser.py", "vl_leser.py", "qwen_holen.py", "lexicon.py",
+SOURCES = ["pdf_ocr.py", "engine.py", "folienmodus.py", "paddle_leser.py", "vl_leser.py", "teile.py", "lexicon.py",
            "macui.py", "windrop.py", "build_portable.py"]
+RELEASES = "https://github.com/Syntroxx/PDF-OCR/releases/download/"
+FORMEL_MODELLE = ("PP-FormulaNet_plus-L", "PP-DocLayout_plus-L")            # wie folienmodus.FORMEL_MODELLE
 EINRICHTUNG = ("paddle_einrichten.cmd", "paddle_versionen.txt")
-GRAFIKKARTE = ("grafikkarte_einrichten.cmd", "grafikkarte_versionen.txt")   # immer im Programmordner (siehe oben)
+GRAFIKKARTE = ("grafikkarte_einrichten.cmd", "grafikkarte_versionen.txt", "PDF-OCR_einrichten.cmd")   # immer im Programmordner
 VL_MODELLE = ("PaddleOCR-VL-1.8", "PP-DocLayoutV4")    # Modelle von PaddleOCR-VL: nicht in die ZIP (siehe oben)
 PADDLE_ENV = HERE / "paddle"                                  # PaddleOCR-Umgebung des Bau-Rechners (venv)
 # Teile der Python-Installation, die der Lesedienst nicht braucht: Pakete der Installation (die Umgebung hat eigene),
@@ -56,6 +64,21 @@ Starten
   Doppelklick auf PDF-OCR.exe. Es muss nichts installiert werden – der Ordner kann
   auf einem USB-Stick liegen oder auf einen anderen Windows-Rechner kopiert werden.
   Wichtig: Den ganzen Ordner zusammen lassen (die .exe braucht die Unterordner).
+
+Teile dazuladen
+  Drei Teile lassen sich einzeln laden: Folienmodus (@FOLIEN_LADEN@), Formeln (@FORMELN_LADEN@) und Handschrift mit
+  Grafikkarte (rund 10 GB). In der portablen ZIP liegen die ersten beiden schon bei. Gewöhnliche PDFs und Scans liest
+  das Programm auch ohne sie. Fehlt ein Teil, steht das in den Einstellungen unter seinem Schalter: Einschalten lädt
+  ihn, Ausschalten bricht ab.
+  Ein unterbrochener Download geht beim nächsten Einschalten weiter. Bis dahin liegt er in den Ordnern "laden" und
+  "paddle_gpu.neu"; wer ihn nicht mehr will, löscht sie.
+  Klein anfangen: PDF-OCR_einrichten.cmd (von github.com/Syntroxx/PDF-OCR/releases/latest) lädt nur das Grundprogramm
+  (rund 120 MB), legt Verknüpfungen im Startmenü und auf dem Desktop an und öffnet das Fenster "Was soll dazugeladen
+  werden?" mit einem Haken für jeden Teil.
+  Aktualisieren: PDF-OCR_einrichten.cmd im Programmordner starten. Es lädt das Grundprogramm neu; Einstellungen,
+  eigene Wörter und geladene Teile bleiben.
+  Entfernen: den Programmordner löschen und die Verknüpfungen, falls das Skript welche angelegt hat.
+  Ohne Fenster: PDF-OCR.exe --laden folien formeln (oder vl für die Handschrift mit Grafikkarte)
 
 Benutzung
   1. PDF-Dateien oder ganze Ordner ins Fenster ziehen
@@ -89,7 +112,7 @@ das "ⓘ" neben jeder Einstellung erklärt sie, das Zahnrad oben rechts blendet 
     PDFs fast genauso gut, bei schlechten Scans deutlich schwächer
   - Folienmodus (@FOLIEN_KURZ@, siehe unten)
   - Formeln erkennen (im Folienmodus, anfangs eingeschaltet, siehe "Formeln")
-  - Handschrift mit Grafikkarte (im Folienmodus, nur nach Einrichtung, siehe "Handschrift mit der Grafikkarte")
+  - Handschrift mit Grafikkarte (im Folienmodus, muss erst geladen werden, siehe "Handschrift mit der Grafikkarte")
   - Frakturschrift: Auto (empfohlen), Immer oder Aus (siehe "Alte Drucke in Fraktur")
   - Seiten geradestellen: schief oder quer liegende Seiten vor dem Lesen gerade stellen
   Speichern
@@ -178,17 +201,17 @@ Handschrift mit der Grafikkarte (optional, Qwen)
   1,2 s lesen statt 13,4 s).
   Scheitert Qwen an einer Seite oder startet es nicht, liest das ältere Modell PaddleOCR-VL weiter, falls es von einer
   Einrichtung vor Version 1.2.0 noch da ist, sonst das Programm ohne beide; das Protokoll nennt den Grund.
-  Einrichten: grafikkarte_einrichten.cmd im Programmordner starten (Internetverbindung nötig). Das Skript legt den
-  Ordner "paddle_gpu" neben dem Programm an und lädt PaddlePaddle für CUDA 12.6 mit den Bibliotheken von NVIDIA und
-  PaddleOCR (gut 4 GB, genau die getesteten Versionen aus grafikkarte_versionen.txt; PaddlePaddle vom Paketserver
-  von PaddlePaddle, alles andere von pypi.org), das Modell PP-DocLayoutV4 (0,1 GB) sowie Qwen und llama.cpp (knapp
-  8 GB von huggingface.co und github.com, jede Datei mit Prüfsumme) und liest zum Schluss eine Probe.
+  Einrichten: den Schalter "Handschrift mit Grafikkarte" in den Einstellungen einschalten (Internetverbindung nötig);
+  darunter steht, wie weit es ist. Das Programm legt den Ordner "paddle_gpu" neben sich an und lädt PaddlePaddle für
+  CUDA 12.6 mit den Bibliotheken von NVIDIA und PaddleOCR (2,3 GB, genau die getesteten Versionen aus
+  grafikkarte_versionen.txt; PaddlePaddle vom Paketserver von PaddlePaddle, alles andere von pypi.org), das Modell
+  PP-DocLayoutV4 (0,1 GB) sowie Qwen und llama.cpp (7,7 GB von huggingface.co und github.com, jede Datei mit
+  Prüfsumme) und liest zum Schluss eine Probe.
   Voraussetzungen: eine NVIDIA-Grafikkarte mit aktuellem Treiber und möglichst 12 GB Speicher (Qwen und die
-  Seitenaufteilung brauchen knapp 9 GB; Spiele vorher schließen), etwa 15 GB freier Platz auf der Festplatte und
-  Python 3.12 (64 Bit) – fehlt es, bietet das Skript an, es mit winget zu installieren. Die Einrichtung gilt nur für
-  diesen Rechner; eine abgebrochene Installation setzt das Skript beim nächsten Start fort. Danach erscheint in den
-  Einstellungen der Schalter "Handschrift mit Grafikkarte"; er ist dann eingeschaltet. Ohne Fenster: --folien --vl.
-  Schon vor Version 1.2.0 eingerichtet? Das Skript noch einmal starten: Es lädt nur Qwen nach. Bis dahin liest
+  Seitenaufteilung brauchen knapp 9 GB; Spiele vorher schließen) und während des Einrichtens etwa 16 GB freier Platz
+  auf der Festplatte (danach belegt es 13 GB). Ein installiertes Python braucht es seit Version 1.3.0 nicht mehr.
+  Ohne Programmfenster richtet grafikkarte_einrichten.cmd dasselbe ein; gelesen wird ohne Fenster mit --folien --vl.
+  Schon vor Version 1.2.0 eingerichtet? grafikkarte_einrichten.cmd starten: Es lädt nur Qwen nach. Bis dahin liest
   PaddleOCR-VL wie bisher.
   Entfernen: Ordner "paddle_gpu" löschen.
 
@@ -230,8 +253,9 @@ Enthaltene Software und Lizenzen
     pikepdf/qpdf (MPL-2.0 / Apache-2.0), Tcl/Tk (BSD-artig)
 @FOLIEN_LIZENZ@
   - Optional, nicht enthalten: PaddlePaddle für CUDA, PaddleOCR, PaddleX, das Modell PP-DocLayoutV4 und Qwen3.5-9B
-    (Apache-2.0; als GGUF von Unsloth), llama.cpp (MIT) mit den CUDA-Bibliotheken von NVIDIA (NVIDIA-Lizenz), von
-    grafikkarte_einrichten.cmd geladen
+    (Apache-2.0; als GGUF von Unsloth), llama.cpp (MIT) mit den CUDA-Bibliotheken von NVIDIA (NVIDIA-Lizenz), geladen
+    beim Einschalten von "Handschrift mit Grafikkarte"
+  - Liste der Stammzertifikate von Mozilla aus dem Paket certifi (MPL-2.0), _internal\\cacert.pem
   Der Quellcode dieses Programms liegt im Ordner "quellcode". Wegen PyMuPDF (AGPL) gilt:
   Wer das Programm weitergibt, muss den Quellcode mitgeben – er ist hier enthalten.
 """
@@ -256,15 +280,15 @@ OHNE_PADDLE = {
         "  - Optional, nicht enthalten: PaddleOCR und PaddlePaddle (Apache-2.0), von paddle_einrichten.cmd geladen",
 }
 MIT_PADDLE = {
-    "@FOLIEN_KURZ@": "PaddleOCR liegt bei, anfangs eingeschaltet",
+    "@FOLIEN_KURZ@": "in der portablen ZIP dabei, anfangs eingeschaltet",
     "@FOLIEN_EINRICHTUNG@": """\
-  PaddleOCR liegt bei: Der Ordner "paddle" (@PADDLE_GB@ GB) enthält ein eigenes Python @PYTHON@ mit
+  In der portablen ZIP liegt PaddleOCR bei: Der Ordner "paddle" (@PADDLE_GB@ GB) enthält ein eigenes Python @PYTHON@ mit
   PaddleOCR @PADDLEOCR@ und PaddlePaddle @PADDLEPADDLE@, die Erkennungsmodelle und die nötige Visual-C++-Laufzeit.
-  Es muss nichts eingerichtet oder installiert werden, und der Folienmodus lädt nichts aus dem Internet. Er ist von
+  Es muss nichts eingerichtet oder installiert werden, und beim Lesen lädt der Folienmodus nichts aus dem Internet. Er ist von
   Anfang an eingeschaltet (Schalter "Folienmodus" in den Einstellungen): ausschalten, wenn es schneller
   gehen soll oder der Arbeitsspeicher knapp ist. Ohne Fenster liest das Programm nur mit --folien so (siehe unten).
   Der Ordner "paddle" gehört nicht zur .exe. Wer den Folienmodus nie braucht, kann den Ordner löschen – das Programm
-  liest dann ohne PaddleOCR, und statt des Schalters steht "nicht eingerichtet". Außerhalb des Programmordners
+  liest dann ohne PaddleOCR, und der Schalter lädt ihn bei Bedarf wieder. Außerhalb des Programmordners
   legt PaddleOCR nur den leeren Ordner %USERPROFILE%\\.cache\\paddle an.""",
     "@HINWEIS_ORDNER@": """\
   - Der Ordner enthält wegen des Folienmodus rund @DATEIEN@ Dateien (@ORDNER_GB@ GB): Entpacken und Kopieren dauern
@@ -513,6 +537,53 @@ def paddle_beilegen(app, work, bild):
             "@PADDLE_GB@": f"{sum(p.stat().st_size for p in ziel.rglob('*') if p.is_file()) / 2**30:.1f}".replace(".", ",")}
 
 
+def feste_zip(ziel, app, pfade, wurzel=""):
+    """ZIP mit fester Zeit und Reihenfolge: gleicher Inhalt ergibt Byte für Byte dieselbe Datei, also dieselbe Prüfsumme"""
+    with zipfile.ZipFile(ziel, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in sorted(pfade, key=lambda p: p.relative_to(app).as_posix()):
+            i = zipfile.ZipInfo(wurzel + p.relative_to(app).as_posix() + ("/" if p.is_dir() else ""), (2026, 1, 1, 0, 0, 0))
+            i.compress_type, i.external_attr = zipfile.ZIP_DEFLATED, 0x10 if p.is_dir() else 0x20
+            if p.is_dir():
+                z.writestr(i, b"")
+            else:
+                with open(p, "rb") as quelle, z.open(i, "w") as f:
+                    shutil.copyfileobj(quelle, f, 1 << 20)
+
+
+def inhalt(ordner):
+    """Alle Dateien und leeren Ordner darin"""
+    return [p for p in ordner.rglob("*") if p.is_file() or not any(p.iterdir())]
+
+
+def teile_packen(app, zip_target):
+    """Folienmodus und Formeln einzeln, für teile.py: je eine ZIP neben zip_target und teile.json mit Adresse und Prüfsumme (im
+    Programmordner app und, für den nächsten Bau, hier). -> Größen fürs LIESMICH"""
+    modelle = app / "paddle" / "modelle" / "official_models"
+    formeln = [p for p in inhalt(app / "paddle") if p.relative_to(app / "paddle").parts[:2] == ("modelle", "official_models")
+               and p.relative_to(modelle).parts[0] in FORMEL_MODELLE]
+    folien = sorted(set(inhalt(app / "paddle")) - set(formeln))
+    bekannt = json.loads((HERE / "teile.json").read_text(encoding="utf-8")) if (HERE / "teile.json").is_file() else {}
+    neu = {}
+    for name, pfade in (("folien", folien), ("formeln", formeln)):
+        ziel = zip_target.with_name(f"{NAME}_teil_{name}.zip")
+        feste_zip(ziel, app, pfade)
+        with open(ziel, "rb") as f:
+            sha = hashlib.file_digest(f, "sha256").hexdigest()
+        alt = bekannt.get(name, {})
+        gleich = alt.get("sha256") == sha
+        neu[name] = {"url": alt["url"] if gleich else f"{RELEASES}v{VERSION}/{ziel.name}", "groesse": ziel.stat().st_size, "sha256": sha,
+                     "platz": sum(p.stat().st_size for p in pfade if p.is_file())}
+        print(f"Teil {name}: {ziel.stat().st_size / 1e6:.0f} MB, {len(pfade)} Einträge, "
+              + ("unverändert, Adresse bleibt " if gleich else "neu, zum Release hochladen: ") + neu[name]["url"])
+    (HERE / "teile.json").write_text(json.dumps(neu, indent=1) + "\n", encoding="utf-8", newline="\n")
+    shutil.copy2(HERE / "teile.json", app)
+
+    def gross(name):
+        b = neu[name]["groesse"]
+        return f"{b / 1e6:.0f} MB" if b < 0.9995e9 else f"{b / 1e9:.1f} GB".replace(".", ",")
+    return {"@FOLIEN_LADEN@": gross("folien"), "@FORMELN_LADEN@": gross("formeln")}
+
+
 def main():
     schalter = [a for a in sys.argv[1:] if a.startswith("--")]
     ziele = [a for a in sys.argv[1:] if not a.startswith("--")]
@@ -535,6 +606,10 @@ def main():
                     "--exclude-module", "matplotlib", "--exclude-module", "IPython",
                     str(HERE / "pdf_ocr.py")], check=True)
     app = work / "dist" / NAME
+    # Stammzertifikate für teile.py (ein frisches Windows hat noch nicht alle)
+    zertifikate = PADDLE_ENV / "Lib" / "site-packages" / "certifi" / "cacert.pem"
+    if zertifikate.is_file():
+        shutil.copy2(zertifikate, app / "_internal")
 
     # Tesseract (nur das Programm und die benötigten DLLs)
     tdir = app / "tesseract"
@@ -596,6 +671,7 @@ def main():
     for f in GRAFIKKARTE:
         shutil.copy2(HERE / f, app)
     teile, werte = (OHNE_PADDLE, {}) if ohne_paddle else (MIT_PADDLE, paddle_beilegen(app, work, probe))
+    werte.update({"@FOLIEN_LADEN@": "0,4 GB", "@FORMELN_LADEN@": "0,8 GB"} if ohne_paddle else teile_packen(app, zip_target))
     liesmich = README
     for platzhalter, text in teile.items():
         liesmich = liesmich.replace(platzhalter, text)
@@ -620,6 +696,11 @@ def main():
     print(f"Fertig: {zip_target}  ({zip_target.stat().st_size / 2**20:.0f} MB gepackt, "
           f"{size / 2**20:.0f} MB entpackt, {len(dateien) + 1} Dateien, längster Pfad im Ordner {laengster} Zeichen; "
           f"PaddleOCR {'nicht beigelegt' if ohne_paddle else 'beigelegt'})")
+    if not ohne_paddle:                                 # für PDF-OCR_einrichten.cmd: alles außer dem Ordner "paddle"
+        programm = zip_target.with_name(f"{NAME}_programm.zip")
+        feste_zip(programm, app, [p for p in inhalt(app) if p.relative_to(app).parts[0] != "paddle"], f"{NAME}/")
+        shutil.copy2(HERE / "PDF-OCR_einrichten.cmd", zip_target.parent)
+        print(f"Grundprogramm: {programm}  ({programm.stat().st_size / 1e6:.0f} MB)")
     pruefwerkzeuge_packen(zip_target)
     print("Ordner:", app)
 

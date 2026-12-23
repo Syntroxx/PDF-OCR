@@ -18,7 +18,9 @@
 !/paddle_einrichten.cmd
 !/paddle_versionen.txt
 !/vl_leser.py
-!/qwen_holen.py
+!/teile.py
+!/teile.json
+!/PDF-OCR_einrichten.cmd
 !/grafikkarte_einrichten.cmd
 !/grafikkarte_versionen.txt
 !/glyphless.ttf

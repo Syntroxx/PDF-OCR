@@ -1,11 +1,26 @@
 ﻿PDF-OCR – Texterkennung für PDF-Dateien (portable Version)
 ============================================================
-Version 1.2.0
+Version 1.3.0
 
 Starten
   Doppelklick auf PDF-OCR.exe. Es muss nichts installiert werden – der Ordner kann
   auf einem USB-Stick liegen oder auf einen anderen Windows-Rechner kopiert werden.
   Wichtig: Den ganzen Ordner zusammen lassen (die .exe braucht die Unterordner).
+
+Teile dazuladen
+  Drei Teile lassen sich einzeln laden: Folienmodus (423 MB), Formeln (789 MB) und Handschrift mit
+  Grafikkarte (rund 10 GB). In der portablen ZIP liegen die ersten beiden schon bei. Gewöhnliche PDFs und Scans liest
+  das Programm auch ohne sie. Fehlt ein Teil, steht das in den Einstellungen unter seinem Schalter: Einschalten lädt
+  ihn, Ausschalten bricht ab.
+  Ein unterbrochener Download geht beim nächsten Einschalten weiter. Bis dahin liegt er in den Ordnern "laden" und
+  "paddle_gpu.neu"; wer ihn nicht mehr will, löscht sie.
+  Klein anfangen: PDF-OCR_einrichten.cmd (von github.com/Syntroxx/PDF-OCR/releases/latest) lädt nur das Grundprogramm
+  (rund 120 MB), legt Verknüpfungen im Startmenü und auf dem Desktop an und öffnet das Fenster "Was soll dazugeladen
+  werden?" mit einem Haken für jeden Teil.
+  Aktualisieren: PDF-OCR_einrichten.cmd im Programmordner starten. Es lädt das Grundprogramm neu; Einstellungen,
+  eigene Wörter und geladene Teile bleiben.
+  Entfernen: den Programmordner löschen und die Verknüpfungen, falls das Skript welche angelegt hat.
+  Ohne Fenster: PDF-OCR.exe --laden folien formeln (oder vl für die Handschrift mit Grafikkarte)
 
 Benutzung
   1. PDF-Dateien oder ganze Ordner ins Fenster ziehen
@@ -37,9 +52,9 @@ das "ⓘ" neben jeder Einstellung erklärt sie, das Zahnrad oben rechts blendet 
   Erkennung
   - Genauigkeit "Maximal" (empfohlen) oder "Schnell": etwa 2-3x schneller, für saubere digitale
     PDFs fast genauso gut, bei schlechten Scans deutlich schwächer
-  - Folienmodus (PaddleOCR liegt bei, anfangs eingeschaltet, siehe unten)
+  - Folienmodus (in der portablen ZIP dabei, anfangs eingeschaltet, siehe unten)
   - Formeln erkennen (im Folienmodus, anfangs eingeschaltet, siehe "Formeln")
-  - Handschrift mit Grafikkarte (im Folienmodus, nur nach Einrichtung, siehe "Handschrift mit der Grafikkarte")
+  - Handschrift mit Grafikkarte (im Folienmodus, muss erst geladen werden, siehe "Handschrift mit der Grafikkarte")
   - Frakturschrift: Auto (empfohlen), Immer oder Aus (siehe "Alte Drucke in Fraktur")
   - Seiten geradestellen: schief oder quer liegende Seiten vor dem Lesen gerade stellen
   Speichern
@@ -78,13 +93,13 @@ Folienmodus (optional, PaddleOCR)
   der Speicher nicht reicht, werden ohne PaddleOCR gelesen. Startet PaddleOCR nicht, geht der Lauf ohne weiter.
   Bei mehreren Dateien startet PaddleOCR einmal und liest alle (gelesen wird wie Datei für Datei).
   "Abbrechen" beendet auch PaddleOCR sofort.
-  PaddleOCR liegt bei: Der Ordner "paddle" (1,9 GB) enthält ein eigenes Python 3.12.10 mit
+  In der portablen ZIP liegt PaddleOCR bei: Der Ordner "paddle" (1,9 GB) enthält ein eigenes Python 3.12.10 mit
   PaddleOCR 3.7.0 und PaddlePaddle 3.3.1, die Erkennungsmodelle und die nötige Visual-C++-Laufzeit.
-  Es muss nichts eingerichtet oder installiert werden, und der Folienmodus lädt nichts aus dem Internet. Er ist von
+  Es muss nichts eingerichtet oder installiert werden, und beim Lesen lädt der Folienmodus nichts aus dem Internet. Er ist von
   Anfang an eingeschaltet (Schalter "Folienmodus" in den Einstellungen): ausschalten, wenn es schneller
   gehen soll oder der Arbeitsspeicher knapp ist. Ohne Fenster liest das Programm nur mit --folien so (siehe unten).
   Der Ordner "paddle" gehört nicht zur .exe. Wer den Folienmodus nie braucht, kann den Ordner löschen – das Programm
-  liest dann ohne PaddleOCR, und statt des Schalters steht "nicht eingerichtet". Außerhalb des Programmordners
+  liest dann ohne PaddleOCR, und der Schalter lädt ihn bei Bedarf wieder. Außerhalb des Programmordners
   legt PaddleOCR nur den leeren Ordner %USERPROFILE%\.cache\paddle an.
 
 Formeln (im Folienmodus)
@@ -135,17 +150,17 @@ Handschrift mit der Grafikkarte (optional, Qwen)
   1,2 s lesen statt 13,4 s).
   Scheitert Qwen an einer Seite oder startet es nicht, liest das ältere Modell PaddleOCR-VL weiter, falls es von einer
   Einrichtung vor Version 1.2.0 noch da ist, sonst das Programm ohne beide; das Protokoll nennt den Grund.
-  Einrichten: grafikkarte_einrichten.cmd im Programmordner starten (Internetverbindung nötig). Das Skript legt den
-  Ordner "paddle_gpu" neben dem Programm an und lädt PaddlePaddle für CUDA 12.6 mit den Bibliotheken von NVIDIA und
-  PaddleOCR (gut 4 GB, genau die getesteten Versionen aus grafikkarte_versionen.txt; PaddlePaddle vom Paketserver
-  von PaddlePaddle, alles andere von pypi.org), das Modell PP-DocLayoutV4 (0,1 GB) sowie Qwen und llama.cpp (knapp
-  8 GB von huggingface.co und github.com, jede Datei mit Prüfsumme) und liest zum Schluss eine Probe.
+  Einrichten: den Schalter "Handschrift mit Grafikkarte" in den Einstellungen einschalten (Internetverbindung nötig);
+  darunter steht, wie weit es ist. Das Programm legt den Ordner "paddle_gpu" neben sich an und lädt PaddlePaddle für
+  CUDA 12.6 mit den Bibliotheken von NVIDIA und PaddleOCR (2,3 GB, genau die getesteten Versionen aus
+  grafikkarte_versionen.txt; PaddlePaddle vom Paketserver von PaddlePaddle, alles andere von pypi.org), das Modell
+  PP-DocLayoutV4 (0,1 GB) sowie Qwen und llama.cpp (7,7 GB von huggingface.co und github.com, jede Datei mit
+  Prüfsumme) und liest zum Schluss eine Probe.
   Voraussetzungen: eine NVIDIA-Grafikkarte mit aktuellem Treiber und möglichst 12 GB Speicher (Qwen und die
-  Seitenaufteilung brauchen knapp 9 GB; Spiele vorher schließen), etwa 15 GB freier Platz auf der Festplatte und
-  Python 3.12 (64 Bit) – fehlt es, bietet das Skript an, es mit winget zu installieren. Die Einrichtung gilt nur für
-  diesen Rechner; eine abgebrochene Installation setzt das Skript beim nächsten Start fort. Danach erscheint in den
-  Einstellungen der Schalter "Handschrift mit Grafikkarte"; er ist dann eingeschaltet. Ohne Fenster: --folien --vl.
-  Schon vor Version 1.2.0 eingerichtet? Das Skript noch einmal starten: Es lädt nur Qwen nach. Bis dahin liest
+  Seitenaufteilung brauchen knapp 9 GB; Spiele vorher schließen) und während des Einrichtens etwa 16 GB freier Platz
+  auf der Festplatte (danach belegt es 13 GB). Ein installiertes Python braucht es seit Version 1.3.0 nicht mehr.
+  Ohne Programmfenster richtet grafikkarte_einrichten.cmd dasselbe ein; gelesen wird ohne Fenster mit --folien --vl.
+  Schon vor Version 1.2.0 eingerichtet? grafikkarte_einrichten.cmd starten: Es lädt nur Qwen nach. Bis dahin liest
   PaddleOCR-VL wie bisher.
   Entfernen: Ordner "paddle_gpu" löschen.
 
@@ -197,7 +212,8 @@ Enthaltene Software und Lizenzen
     Die Umgebung wurde mit quellcode\paddle_einrichten.cmd aus den Paketversionen in quellcode\paddle_versionen.txt
     eingerichtet.
   - Optional, nicht enthalten: PaddlePaddle für CUDA, PaddleOCR, PaddleX, das Modell PP-DocLayoutV4 und Qwen3.5-9B
-    (Apache-2.0; als GGUF von Unsloth), llama.cpp (MIT) mit den CUDA-Bibliotheken von NVIDIA (NVIDIA-Lizenz), von
-    grafikkarte_einrichten.cmd geladen
+    (Apache-2.0; als GGUF von Unsloth), llama.cpp (MIT) mit den CUDA-Bibliotheken von NVIDIA (NVIDIA-Lizenz), geladen
+    beim Einschalten von "Handschrift mit Grafikkarte"
+  - Liste der Stammzertifikate von Mozilla aus dem Paket certifi (MPL-2.0), _internal\cacert.pem
   Der Quellcode dieses Programms liegt im Ordner "quellcode". Wegen PyMuPDF (AGPL) gilt:
   Wer das Programm weitergibt, muss den Quellcode mitgeben – er ist hier enthalten.

@@ -8,9 +8,11 @@ zeigt eine Ergebnisseite mit umrandeten Wörtern der unsichtbaren Textebene.
 Die Oberfläche ist an macOS-Programme angelehnt (macui.py): Kopfzeile mit den Aktionen, links die Dateiliste
 (Aktionen für die Auswahl über der Liste), rechts die Einstellungen in den Gruppen Erkennung, Speichern und
 Darstellung (über das Zahnrad ausblendbar), unten Status, Fortschritt (nur während der Erkennung) und Details.
+Fehlt ein Teil (Folienmodus, Formeln, Handschrift mit Grafikkarte), lädt sein Schalter ihn beim Einschalten (teile.py);
+"--einrichten" öffnet dafür das Fenster "Was soll dazugeladen werden?".
 """
 
-__version__ = "1.2.0"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
+__version__ = "1.3.0"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
 
 import atexit
 import base64
@@ -35,6 +37,7 @@ import pymupdf
 import engine
 import folienmodus
 import macui as ui
+import teile
 import windrop
 
 SETTINGS_FILE = engine.HERE / "einstellungen.json"     # liegt neben der .exe (portabel)
@@ -230,8 +233,13 @@ VL_HELP = ("Liest Seiten mit Handschrift (Scans, Fotos, Bilder auf Folien) zusä
            "brauchen etwa 20 bis 40 s.")
 VL_NACHLADEN = (" Noch liest das ältere Modell PaddleOCR-VL: Für Qwen grafikkarte_einrichten.cmd im Programmordner noch einmal "
                 "starten (lädt knapp 8 GB).")
-VL_FEHLT = ("Nicht eingerichtet: grafikkarte_einrichten.cmd im Programmordner starten (lädt gut 12 GB, braucht Python 3.12). "
+VL_FEHLT = ("Nicht eingerichtet: grafikkarte_einrichten.cmd im Programmordner starten (lädt rund 10 GB). "
             "Danach liest das Programm Handschrift zusätzlich mit dem Modell Qwen auf der Grafikkarte.")
+VL_BRAUCHT = " Braucht eine NVIDIA-Grafikkarte mit möglichst 12 GB Speicher und etwa 16 GB Platz auf der Festplatte."
+# Fenster „Was soll dazugeladen werden?“
+TEIL_KURZ = {"folien": "Liest Folien, Scans, Tabellen und Diagramme deutlich genauer.",
+             "formeln": "Schreibt Formeln lesbar in den Text, auch handgeschriebene.",
+             "vl": "Liest Hefte und Mitschriften mit dem Modell Qwen."}
 # Hilfetexte hinter dem „ⓘ“ der Einstellungen (Hinweis beim Überfahren, Klick klappt sie unter der Einstellung auf)
 ACCURACY_INFO = f"Maximal: {ACCURACY_HELP[False]}\nSchnell: {ACCURACY_HELP[True]}"
 FRAKTUR_INFO = "\n".join(f"{name}: {FRAKTUR_HELP[k]}" for k, name in (("auto", "Auto"), ("immer", "Immer"),
@@ -324,12 +332,15 @@ class App(tk.Tk):
         self.var_fast = tk.BooleanVar(value=self.settings["fast"])
         self.var_rotate = tk.BooleanVar(value=self.settings["auto_rotate"])
         self.var_open = tk.BooleanVar(value=self.settings["open_folder"])
-        self.folien_ok, self.folien_why = folienmodus.verfuegbar()
+        self._teile_pruefen()
         self.var_folien = tk.BooleanVar(value=bool(self.settings["folien"]) and self.folien_ok)
-        self.formeln_ok = self.folien_ok and folienmodus.formeln_verfuegbar()
         self.var_formeln = tk.BooleanVar(value=bool(self.settings.get("formeln", True)) and self.formeln_ok)
-        self.vl_ok = self.folien_ok and folienmodus.vl_verfuegbar()
         self.var_vl = tk.BooleanVar(value=bool(self.settings.get("vl", True)) and self.vl_ok)
+        # Fehlende Teile: ihr Schalter (an: wird geladen), was darunter steht, Reihenfolge, Thread des laufenden
+        self.var_teil = {n: tk.BooleanVar(value=False) for n in teile.NAMEN}
+        self.teil_text, self.teil_schlange, self.teil_aktiv = {}, [], None
+        self.teil_abbruch, self.teil_thread = threading.Event(), None
+        self.einrichtung = None         # offenes Fenster „Was soll dazugeladen werden?“
         fr = self.settings.get("fraktur")
         self.var_fraktur = tk.StringVar(value=fr if fr in FRAKTUR_HELP else "auto")
         self.var_suffix = tk.StringVar(value=self.settings["suffix"])
@@ -532,22 +543,28 @@ class App(tk.Tk):
 
         # Einstellungen in drei Gruppen; das Zahnrad blendet sie aus, Hilfetexte stecken hinter „ⓘ“
         self.sett = sett = tk.Frame(body, bg=ui.BG)
-        self.help_labels, self.help_infos, self.gruppen = {}, {}, []
+        self.help_labels, self.help_infos, self.gruppen, self.teil_lbl = {}, {}, [], {}
         g = self._gruppe(sett, "Erkennung")
         self._zeile(g, "fast", "Genauigkeit", ACCURACY_INFO, lambda p: ui.Segmented(
             p, [(False, "Maximal"), (True, "Schnell")], self.var_fast, pad=22))
         if self.folien_ok:                  # nur mit PaddleOCR (Ordner "paddle" neben dem Programm)
             self._zeile(g, "folien", "Folienmodus", FOLIEN_HELP, lambda p: ui.Toggle(p, self.var_folien))
-            if self.formeln_ok:             # nur mit den Formelmodellen
-                self._zeile(g, "formeln", "Formeln erkennen", FORMELN_HELP, lambda p: ui.Toggle(p, self.var_formeln))
-            if self.vl_ok:                  # nur mit der Umgebung "paddle_gpu" (grafikkarte_einrichten.cmd)
-                self._zeile(g, "vl", "Handschrift mit Grafikkarte",
-                            VL_HELP if folienmodus.qwen() else VL_HELP + VL_NACHLADEN, lambda p: ui.Toggle(p, self.var_vl))
-            elif folienmodus.nvidia_da():   # Hinweis nur, wo es eine NVIDIA-Karte gibt
-                self._zeile(g, "vl", "Handschrift mit Grafikkarte", VL_FEHLT,
-                            lambda p: self._label(p, "nicht eingerichtet", 9, color=ui.TEXT3), color=ui.TEXT3)
+        elif "folien" in self.fehlt:
+            self._teil_zeile(g, "folien", FOLIEN_HELP)
         else:
             self._zeile(g, "folien", "Folienmodus", "Nicht eingerichtet: " + self.folien_why,
+                        lambda p: self._label(p, "nicht eingerichtet", 9, color=ui.TEXT3), color=ui.TEXT3)
+        if self.formeln_ok:                 # nur mit den Formelmodellen
+            self._zeile(g, "formeln", "Formeln erkennen", FORMELN_HELP, lambda p: ui.Toggle(p, self.var_formeln))
+        elif "formeln" in self.fehlt:
+            self._teil_zeile(g, "formeln", FORMELN_HELP)
+        if self.vl_ok:                      # nur mit der Umgebung "paddle_gpu"
+            self._zeile(g, "vl", "Handschrift mit Grafikkarte",
+                        VL_HELP if folienmodus.qwen() else VL_HELP + VL_NACHLADEN, lambda p: ui.Toggle(p, self.var_vl))
+        elif "vl" in self.fehlt:
+            self._teil_zeile(g, "vl", VL_HELP + VL_BRAUCHT)
+        elif self.folien_ok and folienmodus.nvidia_da():   # Hinweis nur, wo es eine NVIDIA-Karte gibt
+            self._zeile(g, "vl", "Handschrift mit Grafikkarte", VL_FEHLT,
                         lambda p: self._label(p, "nicht eingerichtet", 9, color=ui.TEXT3), color=ui.TEXT3)
         if engine.FRAKTUR_LANG:             # nur mit Fraktur-Modell in tessdata
             self._zeile(g, "fraktur", "Frakturschrift", FRAKTUR_INFO, lambda p: ui.Segmented(
@@ -602,6 +619,124 @@ class App(tk.Tk):
             anchor = darunter(body)
             anchor.pack(anchor="w", pady=(0, P(8)), after=row)
         self._info(key, card, row, hilfe, after=anchor)
+
+    # ------------------------------------------------------------------ Fehlende Teile laden
+    def _teile_pruefen(self):
+        """Welche Teile sind da (…_ok), welche lassen sich dazuladen (fehlt)?"""
+        self.folien_ok, self.folien_why = folienmodus.verfuegbar()
+        self.formeln_ok = self.folien_ok and folienmodus.formeln_verfuegbar()
+        self.vl_ok = self.folien_ok and folienmodus.vl_verfuegbar()
+        da = {"folien": self.folien_ok, "formeln": self.formeln_ok, "vl": self.vl_ok}
+        self.fehlt = [n for n in teile.NAMEN if not da[n] and teile.ladbar(n) and (n != "vl" or folienmodus.nvidia_da())]
+
+    def _teil_zeile(self, card, name, hilfe):
+        """Zeile für einen Teil, der noch fehlt: Einschalten lädt ihn, Ausschalten bricht ab; der Stand steht darunter."""
+        def text(parent):
+            self.teil_lbl[name] = self._label(parent, justify="left", wraplength=ui.px(272), size=9, **self._teil_stand(name))
+            return self.teil_lbl[name]
+        self._zeile(card, name, teile.NAMEN[name], hilfe, darunter=text, control=lambda p: ui.Toggle(
+            p, self.var_teil[name], command=lambda: self._teil_geschaltet(name)))
+
+    def _teil_stand(self, name):
+        """Was unter dem Schalter steht: wie weit der Teil geladen ist, sonst leise, was Einschalten bewirkt"""
+        if name in self.teil_schlange:
+            return {"text": self.teil_text.get(name, "wartet …"), "color": ui.TEXT2}
+        rest, alles = teile.fehlend(name), teile.groesse(name)
+        text = (f"fehlt noch – Einschalten lädt {teile.menge(alles)}" if rest >= alles
+                else f"fehlt noch – Einschalten lädt weiter (noch {teile.menge(rest)})")
+        if name in self.teil_text:                          # der Grund, warum es nicht ging
+            return {"text": f"{self.teil_text[name]}\n{text}", "color": ui.TEXT2}
+        return {"text": text, "color": ui.TEXT3}
+
+    def _teil_schreiben(self, name):
+        lbl = self.teil_lbl.get(name)
+        if lbl is not None and lbl.winfo_exists():
+            hoehe = lbl.winfo_reqheight()
+            stand = self._teil_stand(name)
+            lbl.config(text=stand["text"], fg=stand["color"])
+            if lbl.winfo_reqheight() != hoehe:              # eine Zeile mehr oder weniger
+                self._fit_gruppen()
+                self._fit_minsize()
+
+    def _teil_geschaltet(self, name):
+        if self.var_teil[name].get():
+            self.teile_laden([name])
+        else:
+            self.teile_abbrechen(name)
+
+    def teile_laden(self, namen):
+        """Teile laden und was sie brauchen (den Folienmodus zuerst), einer nach dem anderen im Hintergrund"""
+        for n in teile.NAMEN:
+            if n in self.fehlt and n not in self.teil_schlange and (n in namen or any(n in teile.BRAUCHT[m] for m in namen)):
+                self.teil_schlange.append(n)
+                self.teil_text.pop(n, None)
+                self.var_teil[n].set(True)
+                self._teil_schreiben(n)
+        self._teil_naechster()
+
+    def teile_abbrechen(self, name):
+        """name nicht mehr laden, auch nichts, was ihn braucht; Geladenes bleibt für das nächste Mal liegen"""
+        for n in [n for n in self.teil_schlange if n == name or name in teile.BRAUCHT[n]]:
+            self.teil_schlange.remove(n)
+            self.teil_text.pop(n, None)
+            self.var_teil[n].set(False)
+            if n == self.teil_aktiv:
+                self.teil_abbruch.set()
+            self._teil_schreiben(n)
+
+    def _teil_naechster(self):
+        if self.teil_aktiv or not self.teil_schlange:
+            return
+        self.teil_aktiv = name = self.teil_schlange[0]
+        self.teil_abbruch = abbruch = threading.Event()
+        zuletzt = [0.0, ""]
+
+        def melde(text, anteil):
+            art = re.sub(r"[\d,]+", "", text)               # Zahlen höchstens fünfmal je Sekunde, neue Schritte sofort
+            if art != zuletzt[1] or time.monotonic() - zuletzt[0] > 0.2:
+                zuletzt[:] = time.monotonic(), art
+                self.msgs.put(("teil", name, text))
+
+        def arbeit():
+            try:
+                teile.lade(name, melde, abbruch.is_set)
+                grund = ""
+            except teile.Abgebrochen:
+                grund = None
+            except teile.Fehler as e:
+                grund = str(e)
+            except Exception as e:                          # hier wäre der Schalter sonst für immer an
+                self.log(traceback.format_exc())
+                grund = f"Unerwarteter Fehler: {e}"
+            self.msgs.put(("teil_ende", name, grund))
+        self.teil_thread = threading.Thread(target=arbeit, daemon=True)
+        self.teil_thread.start()
+
+    def _teil_fertig(self, name, grund):
+        """Ein Teil ist da (grund ""), ging nicht (grund) oder wurde abgebrochen (None)"""
+        self.teil_aktiv = None
+        if grund is not None:
+            warten = [n for n in self.teil_schlange if n == name or (grund and name in teile.BRAUCHT[n])]
+            for n in warten:
+                self.teil_schlange.remove(n)
+                self.teil_text.pop(n, None)
+                self.var_teil[n].set(False)
+            if grund:
+                self.teil_text[name] = grund
+                for n in warten:
+                    self._teil_schreiben(n)
+            else:                                           # da: Aus dem Schalter zum Laden wird der richtige
+                self._teile_pruefen()
+                {"folien": self.var_folien, "formeln": self.var_formeln, "vl": self.var_vl}[name].set(True)
+                self.store_settings()
+                ui.ueberblenden(self, lambda: self._umbauen(ui.IS_DARK))
+        self._teil_naechster()
+
+    def einrichten(self):
+        """Fenster „Was soll dazugeladen werden?“; die Grafikkarte fragt vorher ein Thread ab (dauert bis zu einer Sekunde)"""
+        if self.fehlt:
+            threading.Thread(target=lambda: self.msgs.put(("einrichten", teile.grafikkarte() if "vl" in self.fehlt else None)),
+                             daemon=True).start()
 
     def _zusatz_feld(self, parent):
         f = tk.Frame(parent, bg=ui.CARD)
@@ -1183,6 +1318,15 @@ class App(tk.Tk):
                 self.on_drop(val[0])
             elif kind == "item":
                 self.set_item(val[0], **val[1])
+            elif kind == "teil":
+                if val[0] in self.teil_schlange:            # (nicht mehr, wenn gerade abgebrochen)
+                    self.teil_text[val[0]] = val[1]
+                    self._teil_schreiben(val[0])
+            elif kind == "teil_ende":
+                self._teil_fertig(*val)
+            elif kind == "einrichten":
+                if self.fehlt and not (self.einrichtung and self.einrichtung.winfo_exists()):
+                    self.einrichtung = Einrichtung(self, val[0])
             elif kind == "progress":
                 done, total, eta = val
                 self.progress.set(done, max(total, 1))
@@ -1478,9 +1622,96 @@ class App(tk.Tk):
         if unexported and not messagebox.askyesno(
                 "Beenden?", unexported_text(len(unexported)) + " Trotzdem beenden?"):
             return
+        if self.teil_aktiv and not messagebox.askyesno(
+                "Beenden?", f"„{teile.NAMEN[self.teil_aktiv]}“ wird noch geladen. Trotzdem beenden?\n\n"
+                            "Beim nächsten Mal geht es dort weiter, wo es aufgehört hat."):
+            return
         self.cancel_event.set()
+        self.teil_abbruch.set()
+        if self.teil_thread:
+            self.teil_thread.join(3)                        # er beendet auch den Paketinstaller
         self.store_settings()
         self.destroy()
+
+
+class Einrichtung(tk.Toplevel):
+    """„Was soll dazugeladen werden?“: ein Haken je Teil, der noch fehlt. Das erste Fenster nach PDF-OCR_einrichten.cmd. „Laden“ schaltet
+    die Teile in den Einstellungen ein, dort steht auch der Fortschritt."""
+
+    def __init__(self, app, karte):
+        super().__init__(app, bg=ui.BG)
+        self.withdraw()                                     # erst zeigen, wenn alles sitzt
+        P = ui.px
+        self.app = app
+        self.title("PDF-OCR einrichten")
+        self.resizable(False, False)
+        self.transient(app)
+        # Folienmodus und Formeln sind vorgewählt (sie liegen auch der portablen ZIP bei), die 10 GB für die Grafikkarte nicht
+        self.var = {n: tk.BooleanVar(value=n != "vl") for n in app.fehlt}
+        rand = tk.Frame(self, bg=ui.BG)
+        rand.pack(fill="both", expand=True, padx=P(24), pady=P(20))
+        app._label(rand, "Was soll dazugeladen werden?", 13, "bold", display=True).pack(anchor="w")
+        app._label(rand, "Gewöhnliche PDFs und Scans liest PDF-OCR schon jetzt.", 10, color=ui.TEXT2).pack(anchor="w", pady=(P(2), P(12)))
+        card = ui.Card(rand, pad=14, pady=4, fit=True)
+        card.pack(fill="x")
+        for i, n in enumerate(app.fehlt):
+            if i:
+                ui.separator(card.body).pack(fill="x")
+            zeile = tk.Frame(card.body, bg=ui.CARD)
+            zeile.pack(fill="x", pady=P(10))
+            haken = ui.Haken(zeile, self.var[n], command=lambda n=n: self._gewaehlt(n))
+            haken.pack(side="left", anchor="n", pady=(P(2), 0), padx=(0, P(12)))
+            app._label(zeile, teile.menge(teile.fehlend(n)), 10, color=ui.TEXT2).pack(side="right", anchor="n", padx=(P(24), 0))
+            text = tk.Frame(zeile, bg=ui.CARD)
+            text.pack(side="left", fill="x", expand=True)
+            kurz = TEIL_KURZ[n]
+            if n == "vl":
+                kurz += "\n" + (f"Läuft auf der {karte[0]} mit {karte[1]:.0f} GB Speicher" + (
+                    "." if karte[1] > 11 else ", empfohlen sind 12 GB.") if karte else "Braucht eine NVIDIA-Grafikkarte mit 12 GB Speicher.")
+            for lbl in (app._label(text, teile.NAMEN[n], 10, "bold"), app._label(text, kurz, 9, color=ui.TEXT2, justify="left")):
+                lbl.pack(anchor="w")
+                lbl.config(cursor="hand2")
+                lbl.bind("<Button-1>", haken.umschalten)
+        fuss = tk.Frame(rand, bg=ui.BG)
+        fuss.pack(fill="x", pady=(P(14), 0))
+        self.laden_btn = ui.Button(fuss, "Laden", self.laden, kind="primary")
+        self.laden_btn.pack(side="right")
+        ui.Button(fuss, "Später", self.destroy).pack(side="right", padx=(0, P(8)))
+        self.summe = app._label(fuss, "", 9, color=ui.TEXT2)
+        self.summe.pack(side="left")
+        self._gewaehlt()
+        self.bind("<Return>", lambda e: self.laden())
+        self.bind("<Escape>", lambda e: self.destroy())
+        self.update_idletasks()
+        card.configure(width=max(P(440), card.body.winfo_reqwidth() + 2 * card.pad))
+        card.fit()
+        self.update_idletasks()
+        x = app.winfo_rootx() + (app.winfo_width() - self.winfo_reqwidth()) // 2
+        y = app.winfo_rooty() + (app.winfo_height() - self.winfo_reqheight()) // 3
+        self.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        self.deiconify()
+        ui.titlebar(self)
+        self.focus_set()
+
+    def _gewaehlt(self, name=None):
+        """Haken gesetzt oder entfernt: Formeln und Handschrift gehen nicht ohne den Folienmodus"""
+        if name and self.var[name].get():
+            for m in teile.BRAUCHT[name]:
+                if m in self.var:
+                    self.var[m].set(True)
+        elif name:
+            for m, v in self.var.items():
+                if name in teile.BRAUCHT[m]:
+                    v.set(False)
+        bytes_ = sum(teile.fehlend(n) for n, v in self.var.items() if v.get())
+        self.summe.config(text=f"Zusammen {teile.menge(bytes_)}" if bytes_ else "Später geht es jederzeit in den Einstellungen.")
+        self.laden_btn.config(state="normal" if bytes_ else "disabled")
+
+    def laden(self):
+        namen = [n for n, v in self.var.items() if v.get()]
+        if namen:
+            self.destroy()
+            self.app.teile_laden(namen)
 
 
 class Kontrollansicht(tk.Toplevel):
@@ -1831,6 +2062,8 @@ def main():
             sys.exit("Aufruf: PDF-OCR.exe --batch [--schnell] [--folien] [--formeln] [--vl] [--fraktur=auto|immer|aus] "
                      "ZIELORDNER datei1.pdf …")
         sys.exit(batch(rest[0], rest[1:], fast, folien, fraktur, formeln, vl))
+    if args[:1] == ["--laden"]:
+        sys.exit(teile.main(args[1:]))
     app = App()
     icon = engine.HERE / "pdf-ocr.ico"
     if icon.exists():
@@ -1841,6 +2074,8 @@ def main():
     dropped = [a for a in args if Path(a).exists()]
     if dropped:                       # Dateien/Ordner auf die .exe gezogen
         app.add_paths(dropped)
+    if "--einrichten" in args or ("folien" in app.fehlt and not SETTINGS_FILE.exists()):      # gleich nach der Installation
+        app.after(400, app.einrichten)
     app.mainloop()
 
 
