@@ -1,14 +1,13 @@
 """Teile von PDF-OCR, die sich einzeln dazuladen lassen:
 
-  folien   Folienmodus: PaddleOCR mit eigenem Python (Ordner "paddle")
+  folien   Genauigkeit "Maximal": PaddleOCR mit eigenem Python (Ordner "paddle")
   formeln  Formeln erkennen: zwei Modelle in paddle\\modelle\\official_models (braucht "folien")
   vl       Handschrift mit Grafikkarte: PaddlePaddle für CUDA, Qwen und llama.cpp (Ordner "paddle_gpu", braucht "folien")
 
-PDF-OCR_einrichten.cmd bringt nur das Grundprogramm. Was fehlt, lädt das Fenster "Was soll dazugeladen werden?" oder der Schalter in den
-Einstellungen (pdf_ocr.py). In der portablen ZIP liegen folien und formeln schon bei. Ohne Fenster, etwa für
-grafikkarte_einrichten.cmd:  paddle\\python.exe -I -X utf8 quellcode\\teile.py vl    (oder PDF-OCR.exe --laden folien formeln)
+folien und formeln wählt man im Installer (installer.iss) oder später in den Einstellungen (pdf_ocr.py); in der portablen ZIP liegen sie bei.
+vl lädt immer das Programm selbst. Ohne Fenster:  PDF-OCR.exe --laden folien formeln vl
 
-Woher: folien und formeln als ZIP aus dem GitHub-Release, Adresse, Größe und SHA-256 in teile.json (schreibt build_portable.py). vl:
+Woher: folien und formeln als ZIP aus einem GitHub-Release, Adresse, Größe und SHA-256 in teile.json (schreibt build_portable.py). vl:
 die Pakete in genau den Versionen aus grafikkarte_versionen.txt (pypi.org, paddlepaddle.org.cn), Qwen und llama.cpp mit fester Größe
 und SHA-256 (QWEN_DATEIEN). Ein unterbrochener Download geht weiter, wo er war.
 
@@ -31,12 +30,12 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from sprache import T, komma, prozent
+
 HERE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
-if HERE.name == "quellcode":                            # vom beigelegten Python aus quellcode gestartet
-    HERE = HERE.parent
 LADEN = HERE / "laden"                                  # angefangene Downloads; leer wird der Ordner gelöscht
 GPU, GPU_NEU = HERE / "paddle_gpu", HERE / "paddle_gpu.neu"
-NAMEN = {"folien": "Folienmodus", "formeln": "Formeln erkennen", "vl": "Handschrift mit Grafikkarte"}
+NAMEN = {"folien": "PaddleOCR", "formeln": "Formeln erkennen", "vl": "Handschrift mit Grafikkarte"}
 BRAUCHT = {"folien": (), "formeln": ("folien",), "vl": ("folien",)}
 
 LLAMA = "https://github.com/ggml-org/llama.cpp/releases/download/b13655/"                # MIT-Lizenz; dazu CUDA-Bibliotheken von NVIDIA
@@ -72,13 +71,13 @@ def menge(b, einheit=None):
         return f"{menge(b, einheit)} {einheit}"
     if einheit == "MB":
         return f"{b / 1e6:.0f}"
-    return f"{b / 1e9:.0f}" if b >= 9.95e9 else f"{b / 1e9:.1f}".replace(".", ",")
+    return komma(b / 1e9, 0 if b >= 9.95e9 else 1)
 
 
 def von(da, alles):
     """"120 von 415 MB" """
     einheit = "GB" if alles >= 0.9995e9 else "MB"
-    return f"{menge(da, einheit)} von {menge(alles, einheit)} {einheit}"
+    return T("{da} von {alles} {einheit}", da=menge(da, einheit), alles=menge(alles, einheit), einheit=einheit)
 
 
 # ---------------------------------------------------------------------------------------- Was gibt es, was fehlt
@@ -155,11 +154,11 @@ def _kontext():
 def _grund(e):
     """Fehler beim Laden in Worten"""
     if isinstance(e, urllib.error.HTTPError):
-        return f"Der Server antwortet mit Fehler {e.code}."
+        return T("Der Server antwortet mit Fehler {code}.", code=e.code)
     if isinstance(e, OSError) and e.errno == 28:
-        return "Die Festplatte ist voll."
+        return T("Die Festplatte ist voll.")
     if isinstance(e, (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError, ssl.SSLError)):
-        return "Die Internetverbindung ist unterbrochen."
+        return T("Die Internetverbindung ist unterbrochen.")
     return str(e)
 
 
@@ -191,7 +190,7 @@ def hole(url, ziel, groesse, sha, melde, abbruch):
     vergeblich, falsch, kontext = 0, 0, _kontext()
     while True:
         da = anfang = teil.stat().st_size if teil.is_file() else 0
-        grund = "Die Internetverbindung ist unterbrochen."
+        grund = T("Die Internetverbindung ist unterbrochen.")
         if da < groesse:
             try:
                 r = urllib.request.Request(url, headers={"User-Agent": "PDF-OCR", **({"Range": f"bytes={da}-"} if da else {})})
@@ -205,12 +204,12 @@ def hole(url, ziel, groesse, sha, melde, abbruch):
                         melde(da)
             except urllib.error.HTTPError as e:
                 if e.code in (403, 404, 410):
-                    raise Fehler(f"{ziel.name} gibt es auf dem Server nicht mehr (Fehler {e.code}).") from e
+                    raise Fehler(T("{name} gibt es auf dem Server nicht mehr (Fehler {code}).", name=ziel.name, code=e.code)) from e
                 grund = _grund(e)
             except (OSError, http.client.HTTPException) as e:
                 grund = _grund(e)
                 if isinstance(e, OSError) and e.errno == 28:
-                    raise Fehler("Dieses Laufwerk (FAT32) kann keine Dateien über 4 GB speichern: den Programmordner auf ein anderes legen."
+                    raise Fehler(T("Dieses Laufwerk (FAT32) kann keine Dateien über 4 GB speichern: bitte den Programmordner auf ein anderes legen.")
                                  if da > 4.29e9 else grund) from e
         if da >= groesse:
             if da == groesse and _summe(teil, abbruch) == sha:
@@ -219,7 +218,7 @@ def hole(url, ziel, groesse, sha, melde, abbruch):
             teil.unlink()                               # beschädigt: noch einmal von vorn
             falsch += 1
             if falsch == 2:
-                raise Fehler(f"{ziel.name} kommt beschädigt an (falsche Prüfsumme).")
+                raise Fehler(T("{name} kommt beschädigt an (falsche Prüfsumme).", name=ziel.name))
             continue
         vergeblich = 0 if da > anfang else vergeblich + 1
         if vergeblich == VERSUCHE:
@@ -230,7 +229,7 @@ def hole(url, ziel, groesse, sha, melde, abbruch):
 def _platz(noetig):
     frei = shutil.disk_usage(HERE).free
     if frei < noetig + RESERVE:
-        raise Fehler(f"Zu wenig Platz auf der Festplatte: {menge(noetig + RESERVE)} nötig, {menge(frei)} frei.")
+        raise Fehler(T("Zu wenig Platz auf der Festplatte: {noetig} nötig, {frei} frei.", noetig=menge(noetig + RESERVE), frei=menge(frei)))
 
 
 def _beharrlich(tun):
@@ -265,12 +264,13 @@ def _lade_zip(name, melde, abbruch):
     archiv, neu = LADEN / f"{name}.zip", LADEN / f"{name}.neu"
     alles = k["groesse"]
     _platz(fehlend(name) + k["platz"])
-    hole(k["url"], archiv, alles, k["sha256"], lambda da: melde(f"wird geladen: {von(da, alles)}", da / alles * 0.8), abbruch)
+    hole(k["url"], archiv, alles, k["sha256"], lambda da: melde(T("wird geladen: {stand}", stand=von(da, alles)), da / alles * 0.8), abbruch)
     _weg(neu)
     with zipfile.ZipFile(archiv) as z:
         eintraege = z.infolist()
         if (lang := len(str(HERE)) + 1 + max(len(i.filename) for i in eintraege)) > 259:
-            raise Fehler(f"Der Pfad des Programmordners ist zu lang (Windows erlaubt 259 Zeichen, nötig wären {lang}): bitte weiter oben ablegen.")
+            raise Fehler(T("Der Pfad des Programmordners ist zu lang (Windows erlaubt 259 Zeichen, nötig wären {n}): bitte einen kürzeren "
+                           "wählen.", n=lang))
         summe, da, zuletzt = sum(i.file_size for i in eintraege) or 1, 0, -1
         for i in eintraege:
             if abbruch():
@@ -279,7 +279,7 @@ def _lade_zip(name, melde, abbruch):
             da += i.file_size
             if (p := da * 100 // summe) != zuletzt:
                 zuletzt = p
-                melde(f"wird entpackt: {p} %", 0.8 + 0.2 * da / summe)
+                melde(T("wird entpackt: {prozent}", prozent=prozent(p / 100)), 0.8 + 0.2 * da / summe)
     for p in list(neu.iterdir()):
         _einsetzen(p, HERE / p.name)
     _weg(neu)
@@ -332,7 +332,7 @@ def _python_anlegen(ziel, abbruch):
     if not beigelegt():
         venv = quelle / "Scripts" / "python.exe"
         if not venv.is_file() or _laufen([venv, "-m", "venv", ziel], abbruch)[0]:
-            raise Fehler("Das beigelegte Python fehlt (Ordner \"paddle\"): bitte zuerst den Folienmodus laden.")
+            raise Fehler(T("Zuerst wird PaddleOCR gebraucht (Genauigkeit „Maximal“)."))
         return
     ziel.mkdir(exist_ok=True)
     for f in quelle.iterdir():
@@ -368,7 +368,7 @@ def _pakete(python, melde, abbruch):
                             "--cache-dir", LADEN / "pip", "-r", HERE / "grafikkarte_versionen.txt"], abbruch, zeile)
     if code:
         grund = next((z for z in reversed(letzte) if z.startswith("ERROR")), letzte[-1] if letzte else f"Rückgabe {code}")
-        raise Fehler(f"Die Pakete für die Grafikkarte ließen sich nicht laden: {grund[:300]}")
+        raise Fehler(T("Die Pakete für die Grafikkarte ließen sich nicht laden: {grund}", grund=grund[:300]))
 
 
 def _qwen_laden(ordner, melde, abbruch):
@@ -399,36 +399,37 @@ def _qwen_laden(ordner, melde, abbruch):
 def _lade_grafikkarte(melde, abbruch):
     """vl: Python kopieren, Pakete, Qwen, Probe. War es vor Version 1.2.0 schon eingerichtet, fehlt nur Qwen."""
     if not (karte := grafikkarte()):
-        raise Fehler("Keine NVIDIA-Grafikkarte gefunden. Ist eine eingebaut, fehlt ihr Treiber (nvidia.com).")
+        raise Fehler(T("Keine NVIDIA-Grafikkarte gefunden. Ist eine eingebaut, fehlt ihr Treiber (nvidia.com)."))
     ordner = GPU if _python(GPU) else GPU_NEU
     alles = groesse("vl")
     _platz(GPU_PLATZ if ordner == GPU_NEU else fehlend("vl") - PAKETE + 1e9)
 
     def stand(da):
-        melde(f"wird geladen: {von(da, alles)}", da / alles * 0.95)
+        melde(T("wird geladen: {stand}", stand=von(da, alles)), da / alles * 0.95)
     if not _python(ordner):
-        melde("wird vorbereitet …", 0.0)
+        melde(T("wird vorbereitet …"), 0.0)
         _python_anlegen(ordner, abbruch)
     python = _python(ordner)
     if _laufen([python, "-I", "-c", "pass"], abbruch)[0]:
-        raise Fehler(f"Der Ordner \"{ordner.name}\" gehört zu einem anderen Rechner oder ist beschädigt: bitte löschen und noch einmal versuchen.")
+        raise Fehler(T("Der Ordner „{name}“ gehört zu einem anderen Rechner oder ist beschädigt: bitte löschen und noch einmal versuchen.",
+                       name=ordner.name))
     if _laufen([python, "-I", "-X", "utf8", "-c", STARTPROBE], abbruch)[0]:
-        _pakete(python, lambda da: melde("Pakete werden eingerichtet (einige Minuten) …", PAKETE / alles * 0.95) if da is None else stand(da), abbruch)
+        _pakete(python, lambda da: melde(T("Pakete werden eingerichtet (einige Minuten) …"), PAKETE / alles * 0.95) if da is None else stand(da), abbruch)
         code, letzte = _laufen([python, "-I", "-X", "utf8", "-c", STARTPROBE], abbruch)
         if code:
-            raise Fehler("Die Grafikkarte lässt sich nicht nutzen. Meist ist ihr Treiber zu alt: den aktuellen von nvidia.com installieren."
+            raise Fehler(T("Die Grafikkarte lässt sich nicht nutzen. Meist ist ihr Treiber zu alt: den aktuellen von nvidia.com installieren.")
                          + (f" ({letzte[-1][:200]})" if letzte else ""))
         _weg(LADEN / "pip")
     _qwen_laden(ordner, lambda da: stand(PAKETE + da), abbruch)
-    melde("Probe auf der Grafikkarte …", 0.96)
+    melde(T("Probe auf der Grafikkarte …"), 0.96)
     q = ordner / "qwen"
     leser = next(p for p in (HERE / "quellcode" / "vl_leser.py", HERE / "vl_leser.py") if p.is_file())
     code, letzte = _laufen([python, "-I", "-X", "utf8", leser, "--probe", "--qwen", q / "llama-server.exe",
                             *(q / _qwen_name(u) for u, *_ in reversed(QWEN_DATEIEN) if u.endswith(".gguf"))], abbruch,
                            PADDLE_PDX_CACHE_HOME=str(ordner / "modelle"))
     if code:
-        raise Fehler(f"Die Probe auf der Grafikkarte ist gescheitert. Läuft gerade ein Spiel, fehlt oft nur Speicher (nötig sind 9 GB, die "
-                     f"{karte[0]} hat {karte[1]:.0f}): schließen und noch einmal versuchen." + (f" ({letzte[-1][:200]})" if letzte else ""))
+        raise Fehler(T("Die Probe auf der Grafikkarte ist gescheitert. Belegt ein anderes Programm ihren Speicher, bitte schließen und noch einmal "
+                       "versuchen (nötig sind 9 GB, die {karte} hat {gb}).", karte=karte[0], gb=round(karte[1])) + (f" ({letzte[-1][:200]})" if letzte else ""))
     if ordner == GPU_NEU:
         _einsetzen(GPU_NEU, GPU)
 
@@ -441,7 +442,7 @@ def lade(name, melde, abbruch=lambda: False):
         else:
             _lade_zip(name, melde, abbruch)
     except (OSError, zipfile.BadZipFile) as e:
-        raise Fehler("Der Programmordner ist schreibgeschützt." if isinstance(e, PermissionError) else _grund(e)) from e
+        raise Fehler(T("Der Programmordner ist schreibgeschützt.") if isinstance(e, PermissionError) else _grund(e)) from e
     finally:
         try:
             LADEN.rmdir()                               # nur, wenn er leer ist
@@ -456,7 +457,7 @@ def main(namen):
     else:
         sys.stdout.reconfigure(encoding="utf-8")
     if not namen or set(namen) - set(NAMEN):
-        print(f"Zu laden: {', '.join(NAMEN)}")
+        print(", ".join(NAMEN))
         return 2
     laenge = 0
 
@@ -465,13 +466,13 @@ def main(namen):
         print("\r  " + text.ljust(laenge), end="", flush=True)
         laenge = len(text)
     for name in namen:
-        print(NAMEN[name])
+        print(T(NAMEN[name]))
         try:
             lade(name, melde)
         except Fehler as e:
-            print(f"\n\n  {e}\n  Noch einmal starten setzt fort, wo es aufgehört hat.")
+            print(f"\n\n  {e}\n  " + T("Noch einmal starten setzt fort, wo es aufgehört hat."))
             return 1
-        print("\r  " + "fertig".ljust(laenge))
+        print("\r  " + T("Fertig").ljust(laenge))
     return 0
 
 

@@ -1,0 +1,31 @@
+PDF-OCR @VERSION@: included software and licenses
+=============================================
+
+PDF-OCR is licensed under the GNU AGPL-3.0, because it uses PyMuPDF. If you pass the program on, you must include its source
+code; it is in the folder "quellcode".
+
+In the program
+  Tesseract OCR 5 (Apache-2.0), Windows build by UB Mannheim, with Leptonica and further libraries: see tesseract\LICENSE and
+    tesseract\AUTHORS
+  Tesseract models "deu" and "osd" from tessdata_best (Apache-2.0); "deu_int" is the same model with integer weights
+  Fraktur model "frak2021" by Stefan Weil, Mannheim University Library (CC0 1.0): https://doi.org/10.5281/zenodo.10125246
+  Word lists from the Tesseract models (Apache-2.0)
+  Python (PSF License), PyMuPDF (GNU AGPL-3.0), OpenCV (Apache-2.0), NumPy (BSD), Pillow (MIT-CMU), pikepdf and qpdf (MPL-2.0,
+    Apache-2.0), Tcl/Tk (BSD style)
+  Mozilla root certificates from the package certifi (MPL-2.0), _internal\cacert.pem
+
+In the folder "paddle" (accuracy "Best" and formulas)
+  Python @PYTHON@ (PSF License, paddle\LICENSE.txt)
+  PaddlePaddle @PADDLEPADDLE@, PaddleOCR @PADDLEOCR@ and PaddleX (Apache-2.0)
+  Models @MODELLE@
+    (Apache-2.0, see paddle\modelle\official_models)
+  Their dependencies, among them NumPy, OpenCV, pandas, Pillow and Shapely, and Intel MKL, oneDNN and OpenMP inside the
+    PaddlePaddle package; every package has its license in paddle\Lib\site-packages\<package>-<version>.dist-info
+  Microsoft Visual C++ runtime: @LAUFZEIT@
+
+Downloaded only if you switch on handwriting
+  PaddlePaddle for CUDA, PaddleOCR, PaddleX and the model PP-DocLayoutV4 (Apache-2.0)
+  Qwen3.5-9B (Apache-2.0), GGUF files by Unsloth
+  llama.cpp (MIT) with the CUDA libraries by NVIDIA (NVIDIA license)
+
+The setup program was created with Inno Setup by Jordan Russell and Martijn Laan (https://jrsoftware.org).

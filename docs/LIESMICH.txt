@@ -1,0 +1,75 @@
+PDF-OCR @VERSION@
+=============
+
+Macht gescannte PDFs durchsuchbar: Das Programm legt eine unsichtbare Textebene über die Seiten, sodass sich der Text suchen,
+markieren und kopieren lässt. Das Aussehen der Seiten und das Original bleiben unverändert. Alles läuft auf diesem Rechner;
+das Internet braucht das Programm nur, um Zusatzteile zu laden.
+
+
+Benutzen
+
+  1. PDF-Dateien oder Ordner ins Fenster ziehen.
+  2. "Erkennen" drücken.
+  3. Das Ergebnis liegt als "Name_OCR.pdf" neben dem Original.
+
+  Ein Doppelklick öffnet das Ergebnis. "Kontrollansicht" zeigt jede Seite mit den erkannten Wörtern und ihrem Text.
+  "Exportieren" speichert die Ergebnisse zusätzlich an einem anderen Ort.
+
+
+Einstellungen (das "i" neben jeder Einstellung erklärt sie)
+
+  Genauigkeit   Schnell: für saubere, digital erzeugte PDFs.
+                Normal: liest gründlich mit Tesseract.
+                Maximal: liest Scans und Bilder zusätzlich mit PaddleOCR und nimmt je Wort die bessere Lesung. Viel genauer
+                bei Tabellen, Diagrammen und schwierigen Vorlagen, etwa doppelt so langsam.
+  Formeln       schreibt Formeln lesbar in den Text, etwa √(5² + 2²) = √29. Rund 8 Sekunden je Formel.
+  Handschrift   liest Hefte und Notizen mit dem Modell Qwen auf einer NVIDIA-Grafikkarte.
+  Fraktur       liest alte Drucke in gebrochener Schrift. Das Programm erkennt sie selbst.
+
+
+Zusatzteile
+
+  PaddleOCR (@FOLIEN_LADEN@), Formeln (@FORMELN_LADEN@) und Handschrift (10 GB) wählt man bei der Installation oder schaltet sie später in den
+  Einstellungen ein; dann lädt sie das Programm. Ein unterbrochener Download geht beim nächsten Start weiter. In der
+  portablen ZIP liegen PaddleOCR und Formeln schon bei.
+
+
+Eigene Wörter
+
+  Namen und Fachbegriffe gehören in wordlists\eigene_woerter.txt, ein Wort je Zeile. Das Programm hält sie dann nicht für
+  Lesefehler und verbessert ähnliche Lesungen zu ihnen.
+
+
+Sprachen
+
+  Das Programm liest deutsche und englische Dokumente und erkennt die Sprache jeder Seite selbst. Andere Sprachen in
+  lateinischer Schrift gehen auch, aber ohne Wörterbuch.
+
+
+Ohne Fenster
+
+  PDF-OCR.exe --batch --genauigkeit=maximal --formeln ZIELORDNER datei1.pdf datei2.pdf
+
+  --genauigkeit=schnell|normal|maximal   --formeln   --handschrift   --fraktur=auto|immer|aus   --sprache=de|en
+  PDF-OCR.exe --laden folien formeln vl  lädt Zusatzteile (PaddleOCR, Formeln, Handschrift).
+
+
+Voraussetzungen
+
+  Windows 10 oder 11 mit 64 Bit. Für "Maximal" 5 GB freier Arbeitsspeicher. Für Handschrift eine NVIDIA-Grafikkarte mit
+  möglichst 12 GB Speicher, aktuellem Treiber und 16 GB Platz auf der Festplatte.
+
+
+Wenn etwas nicht klappt
+
+  - Windows warnt vor einem unbekannten Herausgeber, weil das Programm nicht signiert ist: "Weitere Informationen", dann
+    "Trotzdem ausführen".
+  - Welche Seite nicht oder nur eingeschränkt gelesen wurde, steht mit dem Grund im Protokoll unter "Details anzeigen".
+  - Portable ZIP: Die Pfade darin sind bis zu @PFAD@ Zeichen lang, und Windows erlaubt meist nur 260. Den Ordner deshalb nicht
+    tief verschachtelt ablegen.
+  - Fehler melden: https://github.com/Syntroxx/PDF-OCR/issues
+
+
+Lizenz
+
+  GNU AGPL-3.0. Der Quellcode liegt im Ordner "quellcode", die enthaltene Software und ihre Lizenzen stehen in LICENSES.txt.

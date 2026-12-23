@@ -43,6 +43,7 @@ import pymupdf
 
 import folienmodus
 import lexicon
+from sprache import T, Tn, komma
 
 # Programmordner: neben der .exe (portable Version) bzw. neben diesem Skript
 HERE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
@@ -144,7 +145,7 @@ def _run(cmd, data, threads, timeout=None):
     """Startet Tesseract; laufende Prozesse werden gemerkt, damit ein Abbruch sie beenden kann.
     timeout (s): danach wird der Prozess beendet (nur für zusätzliche, verzichtbare Lesungen)."""
     if _aborted.is_set():
-        raise OcrError("Abgebrochen.")
+        raise OcrError(T("Abgebrochen"))
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          env=tess_env(threads), creationflags=NO_WINDOW)
     with _running_lock:
@@ -157,7 +158,7 @@ def _run(cmd, data, threads, timeout=None):
         except subprocess.TimeoutExpired:
             p.kill()
             p.communicate()
-            raise OcrTimeout(f"Zeitlimit von {timeout} s überschritten")
+            raise OcrTimeout(T("Zeitlimit von {n} s überschritten", n=round(timeout)))
     finally:
         with _running_lock:
             _running.discard(p)
@@ -178,14 +179,14 @@ def kill_running():
 def _png(img):
     ok, png = cv2.imencode(".png", img, [cv2.IMWRITE_PNG_COMPRESSION, 1])
     if not ok:
-        raise OcrError("Das Seitenbild konnte nicht als PNG kodiert werden.")
+        raise OcrError(T("Das Seitenbild konnte nicht kodiert werden."))
     return png.tobytes()
 
 
 def _bmp(img):
     ok, bmp = cv2.imencode(".bmp", img)
     if not ok:
-        raise OcrError("Das Seitenbild konnte nicht als BMP kodiert werden.")
+        raise OcrError(T("Das Seitenbild konnte nicht kodiert werden."))
     return bmp
 
 
@@ -241,9 +242,9 @@ _OOM_CODES = {0xC0000017, 0xC0000017 - 2 ** 32}
 def _tesseract_error(code, err):
     """Fehler eines Tesseract-Aufrufs als Ausnahme – Speichermangel als OcrOutOfMemory, damit die Seite mit
     geringerer Auflösung wiederholt werden kann (statt die ganze Datei abzubrechen)."""
-    msg = err.decode("utf-8", "replace").strip()[-500:] or f"Tesseract-Fehler {code}"
+    msg = err.decode("utf-8", "replace").strip()[-500:] or f"Tesseract: {code}"
     if code in _OOM_CODES or _OOM_TEXT.search(msg):
-        return OcrOutOfMemory(f"Tesseract: zu wenig Arbeitsspeicher ({msg})")
+        return OcrOutOfMemory(T("Tesseract: zu wenig Arbeitsspeicher ({fehler})", fehler=msg))
     return OcrError(msg)
 
 
@@ -336,7 +337,7 @@ def _ocr_words_by(deadline, limit, *args):
     if deadline is not None:
         left = deadline - time.monotonic()
         if left < 1:
-            raise OcrTimeout("Frist abgelaufen")
+            raise OcrTimeout(T("Frist abgelaufen"))
         limit = left if limit is None else min(limit, left)
     return ocr_words(*args, timeout=limit)
 
@@ -1546,6 +1547,7 @@ class PageImage:
     nur_formeln: bool = False     # ... nur deswegen mit PaddleOCR (Handschrift als Vektorzeichnung neben echtem Text)
     vl: bool = False              # Folienmodus: PaddleOCR-VL liest mit (Grafikkarte; Handschrift, siehe _vl_einsetzen)
     leicht: object = None         # Folienmodus: meldet, dass die Hauptlesung fertig ist (ihr Speicher ist frei)
+    einig: tuple = (0, 0)         # Buchstabenwörter von PaddleOCR auf der Seite, davon von Tesseract genauso gelesen (_einigkeit)
 
 
 # Verkürzte Lesung: Querformat-Seiten, die PaddleOCR mitliest, brauchen nur die 400-dpi-Hauptlesung und keine
@@ -1685,9 +1687,9 @@ def _stage1_variants(gray, scale, pool, threads, img_rot, which, lang=LANG, dead
             errors.append(e)
         if report:
             report("s1", span[0] + (span[1] - span[0]) * k / len(jobs),
-                   f"Hauptlesung: {k} von {len(jobs)} Lesarten fertig" if span[0] == 0 else "zusätzliche Lesart")
+                   T("Hauptlesung: {k} von {n} Lesarten fertig", k=k, n=len(jobs)) if span[0] == 0 else T("zusätzliche Lesart"))
     if jobs and len(errors) == len(jobs):
-        msg = "Tesseract ist bei allen Lesungen gescheitert: " + str(errors[0])
+        msg = T("Tesseract ist gescheitert: {fehler}", fehler=errors[0])
         if any(isinstance(e, OcrOutOfMemory) for e in errors):
             raise OcrOutOfMemory(msg)
         raise OcrTimeout(msg) if all(isinstance(e, OcrTimeout) for e in errors) else OcrError(msg)
@@ -1801,7 +1803,7 @@ def _lesedrehung(doc, rotations, threads, log=print):
     turn, k = gefunden[0]
     if k < 2 and not (len(proben) == 1 and turn in gelesen):
         return rotations
-    log(f"  Hinweis: Die Drehangabe der Scan-Seiten passt nicht zum Text – gelesen wird um {turn}° gedreht.\n")
+    log("  " + T("Hinweis: Die Drehangabe der Scan-Seiten passt nicht zum Text, gelesen wird um {grad}° gedreht.", grad=turn) + "\n")
     aus_scans = set(scans)
     return [(r - turn) % 360 if i in aus_scans else r for i, r in enumerate(rotations)]
 
@@ -2023,19 +2025,19 @@ def ocr_page_folie(pimg, pool, threads=1, fast=False, dienst=None, small=None, r
         return _vl_einsetzen(words, weights, vl)
     if not lohnt:
         return fertig(*ohne_paddle())
-    report("p", 0.0, "wartet auf PaddleOCR")
+    report("p", 0.0, T("wartet auf PaddleOCR"))
     t_req, t_begin = time.perf_counter(), []
 
     def beginnt(ort="cpu"):                            # (ort "gpu": folienmodus.ZeilenDienstGPU)
         t_begin.append(time.perf_counter())
-        report("p", 0.0, "PaddleOCR liest", uhr=True, ort=ort)
+        report("p", 0.0, T("PaddleOCR liest"), uhr=True, ort=ort)
     lines = dienst.lies(rgb[rahmen[1]:rahmen[3], rahmen[0]:rahmen[2]] if rahmen else rgb, beginnt=beginnt)
     t_end = time.perf_counter()
     ZEITEN.add("p_warten", (t_begin[0] if t_begin else t_end) - t_req)
     ZEITEN.add("p", t_end - (t_begin[0] if t_begin else t_end))
     if lines is None:
         return fertig(*ohne_paddle())
-    report("p", 1.0, "Lesungen abgleichen")
+    report("p", 1.0, T("Lesungen abgleichen"))
     paddle = folienmodus.paddle_woerter(lines, px_per_pt)
     if rahmen:
         paddle = folienmodus.aus_zuschnitt(paddle, rahmen, px_per_pt, rgb)
@@ -2055,6 +2057,7 @@ def ocr_page_folie(pimg, pool, threads=1, fast=False, dienst=None, small=None, r
                   if not any(pymupdf.Rect(r).contains((p.rect.tl + p.rect.br) / 2) for r in fraktur)]
     tess = [folienmodus.Lesung(w.text, pymupdf.Rect(w.x0, w.y0, w.x1, w.y1), "T", w.conf, w.support, wort=w)
             for w in words]
+    pimg.einig = _einigkeit(paddle, tess)
     out, t_abgleich = [], time.perf_counter()
     # Auf Folien zählt, wo PaddleOCR nichts gefunden hat; in Fraktur liest es gar nicht, Dokumentseiten bleiben unberührt
     gesehen = None
@@ -2083,10 +2086,10 @@ def _formeln_lesen(dienst, rgb, rahmen, px_per_pt, img_rot, pimg, report):
     """Formelbereiche der Seite (PaddleOCR: PP-DocLayout findet sie, PP-FormulaNet liest sie als LaTeX) -> (Formeln
     [(Zeilen lesbaren Texts, Rechteck, Wert, flach)] in Anzeige-Koordinaten (pt, gedreht wie das Bild für PaddleOCR),
     Lage)."""
-    report("f", 0.0, "wartet auf die Formelerkennung")
+    report("f", 0.0, T("wartet auf die Formelerkennung"))
     t0 = time.perf_counter()
     roh = dienst.formeln(rgb[rahmen[1]:rahmen[3], rahmen[0]:rahmen[2]] if rahmen else rgb,
-                         beginnt=lambda ort: report("f", 0.0, "Formeln lesen", uhr=True, ort=ort))
+                         beginnt=lambda ort: report("f", 0.0, T("Formeln lesen"), uhr=True, ort=ort))
     ZEITEN.seit("formeln", t0)
     if not roh:
         return []
@@ -2505,6 +2508,10 @@ VL_GUELTIG_BLEIBT = 0.8       # ... und dabei mindestens so viele gültige Wört
 VL_SEITENREGEL = True         # auf Seiten mit Handschrift (_vl_lesen) genügt für die übrigen Textblöcke _vl_genuegt
 VL_SEITE_MIN, VL_SEITE_ANTEIL = 3, 0.10   # Seite aus vielen kurzen Blöcken: so viel weniger Unsinn insgesamt (Wörter, Anteil), ...
 VL_SEITE_BEHOBEN = 0.5        # ... und mindestens so viel vom Unsinn ihrer Textblöcke behoben (_vl_seite_ganz)
+VL_EINIG, VL_EINIG_MIN = 0.42, 8  # Handschrift ist auch eine Seite, auf der Tesseract weniger als diesen Anteil der Wörter von PaddleOCR
+                              # (mindestens so viele) genauso liest. Das merkt auch Fehler, die gültige Wörter ergeben ("hoben" statt
+                              # "haben"). Entwicklungsseiten 2026-12-23: reine Handschrift 0,05 bis 0,39, Druck 0,44 bis 1 (Mitte 0,95).
+                              # Mit 0,6 verlor der Regressionssatz 9 von 2935 Treffern; je Block statt je Seite verlor Druck 10 Wörter
 VL_FORMEL = frozenset({"display_formula", "inline_formula"})   # Formelblöcke von PaddleOCR-VL (s. _vl_einsetzen)
 VL_WIEDER = re.compile(r"(.{2,40}?)\1{3,}", re.S)   # das Modell lief im Kreis (auf einer Bildschirmseite 2000 Wörter)
 # Formelschreibweise (wie test/pruefstand.formelzeichen): griechische Buchstaben, Hoch-/Tiefzeichen, Wurzel, Summe, Akzent,
@@ -2539,11 +2546,11 @@ def _vl_lesen(dienst, rgb, rahmen, px_per_pt, img_rot, pimg, report, words):
     kostete nur Zeit, auf dicht bedruckten Seiten über eine Minute je Seite (Entwicklungsseiten aus Moodle, 2026-12-15: nötig
     waren 7 % der erzeugten Zeichen, auf 41 von 55 Seiten kein Block). Das Modell liest jeden Block für sich: Ein Block
     liest sich allein genau wie in der ganzen Seite (geprüft)."""
-    report("v", 0.0, "wartet auf die Grafikkarte")
+    report("v", 0.0, T("wartet auf die Grafikkarte"))
     t0 = time.perf_counter()
     lay = dienst.vl_layout(rgb[rahmen[1]:rahmen[3], rahmen[0]:rahmen[2]] if rahmen else rgb,
-                           beginnt=lambda: report("v", 0.0, "Handschrift suchen", uhr=True, ort="gpu"),
-                           startet=lambda: report("v", 0.0, "Handschrift-Modell startet", ort="gpu"))
+                           beginnt=lambda: report("v", 0.0, T("Handschrift suchen"), uhr=True, ort="gpu"),
+                           startet=lambda: report("v", 0.0, T("Handschrift-Modell startet"), ort="gpu"))
     if not lay:
         ZEITEN.seit("vl", t0)
         return []
@@ -2558,7 +2565,7 @@ def _vl_lesen(dienst, rgb, rahmen, px_per_pt, img_rot, pimg, report, words):
 
     def lies(boxen, weiter=False):
         roh = dienst.vl_lesen(nummer, boxen, weiter=weiter,
-                              beginnt=lambda: report("v", 0.0, "Handschrift lesen", uhr=True, ort="gpu"))
+                              beginnt=lambda: report("v", 0.0, T("Handschrift lesen"), uhr=True, ort="gpu"))
         out = []
         for art, box, t in roh or []:
             if art in VL_OHNE or VL_WIEDER.search("".join(t.split())):
@@ -2571,11 +2578,13 @@ def _vl_lesen(dienst, rgb, rahmen, px_per_pt, img_rot, pimg, report, words):
     def paar(zeilen, r):                               # (Wörter des Programms, Wörter des Modells) in einem Block
         return _vl_alt(words, r, hin), [t for z in zeilen for t in z.split()]
     alt = [(art, box, _vl_alt(words, rechteck(box), hin)) for art, box in layout if art not in VL_OHNE]
-    # 1. die Blöcke, die für sich ersetzen könnten (auch ein Formelblock kann das, s. _vl_einsetzen). Ersetzt einer, ist es eine
-    #    Seite mit Handschrift
-    gelesen = [box for _, box, a in alt if _vl_kann_ersetzen(a)]
+    # 1. Sind sich Tesseract und PaddleOCR fast nie einig (VL_EINIG), ist es Handschrift: alle Blöcke lesen. Sonst die Blöcke, die für
+    #    sich ersetzen könnten (auch ein Formelblock kann das, s. _vl_einsetzen); ersetzt einer, ist es eine Seite mit Handschrift
+    n, einig = pimg.einig
+    uneinig = n >= VL_EINIG_MIN and einig < VL_EINIG * n
+    gelesen = [box for _, box, a in alt if uneinig or _vl_kann_ersetzen(a)]
     out = lies(gelesen, weiter=True) if gelesen else []
-    handschrift = any(_vl_ersetzt(*paar(z, r)) for z, r, _ in out)
+    handschrift = uneinig or any(_vl_ersetzt(*paar(z, r)) for z, r, _ in out)
     # 2. sonst: Ist der Unsinn über viele kurze Blöcke verteilt (Überschriften, Stichpunkte), die Seite als Ganzes beurteilen
     if VL_SEITENREGEL and not handschrift:
         unsinnig = [(box, a) for art, box, a in alt if art not in VL_FORMEL and _vl_unsinn(_vl_zusammen(a))]
@@ -2756,6 +2765,24 @@ def _vl_einsetzen(words, weights, vl):
     return out, weights
 
 
+def _einigkeit(paddle, tess):
+    """(Buchstabenwörter von PaddleOCR ab drei Buchstaben, davon von Tesseract an derselben Stelle genauso gelesen); Groß- und
+    Kleinschreibung und Satzzeichen zählen nicht"""
+    def kern(t):
+        return "".join(c for c in t.lower().replace("ſ", "s") if c.isalpha())
+    zeilen, n, einig = collections.defaultdict(list), 0, 0
+    for w in tess:
+        if k := kern(w.text):
+            y = (w.rect.y0 + w.rect.y1) / 2
+            zeilen[int(y // 20)].append((k, (w.rect.x0 + w.rect.x1) / 2, y))
+    for w in paddle:
+        k, r = kern(w.text), w.rect
+        if len(k) >= 3:
+            z, n = int((r.y0 + r.y1) / 2 // 20), n + 1
+            einig += any(k == a and r.x0 - 3 <= x <= r.x1 + 3 and r.y0 - 3 <= y <= r.y1 + 3 for i in (z - 1, z, z + 1) for a, x, y in zeilen[i])
+    return n, einig
+
+
 def _fraktur_ohne_paddle(bereiche, paddle, words):
     """Die Fraktur-Bereiche einer Seite, in denen PaddleOCR nicht mitliest. Von der Schrifterkennung gemeldete Fraktur:
     immer. Ein Bild, das nur versuchsweise mit dem Fraktur-Modell gelesen wurde, weil es schlecht gelesen war (_Versuch):
@@ -2862,13 +2889,13 @@ def _ocr_upright(gray, scale, mask, pool, threads, fast=False, report=None, bild
     fraktur = turned = False                            # Fraktur-Seite? (meldet dieselbe OSD wie die Ausrichtung)
     gemeldet = False                                    # hat die OSD selbst Fraktur gemeldet?
     if suspicious(words1):
-        report("s1", 0.0, "Ausrichtung prüfen")
+        report("s1", 0.0, T("Ausrichtung prüfen"))
         turn, script, script_conf = detect_orientation(gray, pimg.scale, threads, deadline)
         tz = ZEITEN.seit("osd", tz)
         gemeldet = script == "Fraktur" and script_conf >= FRAKTUR_KONFIDENZ
         fraktur = bool(FRAKTUR_LANG) and gemeldet
         if turn:
-            report("s1", 0.0, f"Seite um {turn}° gedreht neu lesen")
+            report("s1", 0.0, T("Seite um {grad}° gedreht neu lesen", grad=turn))
             # Die Wiederholung braucht etwa so lange wie die erste Lesung: Frist der Seite, bei großen Seiten
             # (Pläne) aber mindestens das Doppelte der ersten Lesung. Läuft sie ab, bleibt die erste Lesung.
             now = time.monotonic()
@@ -2889,7 +2916,7 @@ def _ocr_upright(gray, scale, mask, pool, threads, fast=False, report=None, bild
     fraktur = fraktur and not turned                   # Fraktur-Nachlese nur auf aufrecht gelesenen Seiten
 
     # Stufe 2: unsicheres/übersehenes in weiteren Varianten -------------------------------
-    report("s2", 0.0, "Nachlese vorbereiten")
+    report("s2", 0.0, T("Nachlese vorbereiten"))
     dpi = _cap(MAIN_DPI, gray.shape, pimg.scale)
     f = dpi / 72 / pimg.scale
     base = resize_to(gray, f)
@@ -2959,12 +2986,12 @@ def _ocr_upright(gray, scale, mask, pool, threads, fast=False, report=None, bild
                 raw2.extend(j.result())
             except OcrError:
                 pass
-            report("s2", 0.85 * k / len(jobs), f"Nachlese: {k} von {len(jobs)} Aufträgen fertig")
+            report("s2", 0.85 * k / len(jobs), T("Nachlese: {k} von {n} Aufträgen fertig", k=k, n=len(jobs)))
         numbers = [w for w in words1 + raw2 if w.rot == 0 and _SHORT_NUMBER.fullmatch(w.text)]
         stage2 = [w for w in raw2 if good_extra_word(w) or _number_in_row(w, numbers)]
     words = vote(stage1 + dedupe(stage2), weights) if stage2 else words1
     tz = ZEITEN.seit("s2", tz)
-    report("s2", 0.9, "Zahlen und Wortabstände prüfen")
+    report("s2", 0.9, T("Zahlen und Wortabstände prüfen"))
     words = split_spaced(words, gray, pimg.scale, pool, threads, deadline)
     page_h, page_w = (d / pimg.scale for d in gray.shape[:2])
     words = postprocess(plausible(words, page_w, page_h, pimg.mask, gray, pimg.scale))
@@ -3055,7 +3082,7 @@ def _bereiche_nachlesen(words, gray, scale, mask, bilder, fraktur, threads, repo
                  + ([(f"{lang_r}+{LANG}", kf, FRAKTUR_VAR)] if lang_r and (mischen or tuple(rect) in fremd) else []))
         best, best_q, best_var = None, quality([w for w in words if inside(w, rect)]), None
         for lang, kk, var in tries:
-            report("s2", 0.92, "Fraktur-Schrift lesen" if var == FRAKTUR_VAR else "verzerrtes Bild entzerrt lesen")
+            report("s2", 0.92, T("Fraktur lesen" if var == FRAKTUR_VAR else "verzerrtes Bild entzerrt lesen"))
             try:
                 ws = _bereich_lesen(gray, scale, rect, kk, lang, var, threads, deadline)
             except OcrOutOfMemory:
@@ -3629,12 +3656,11 @@ def strip_old_ocr(src, dst, log):
                 doc.save(neu, garbage=2, deflate=True)
             stats = _ohne_alte_ebene(neu, dst)
         if stats.get("mixed"):
-            log(f"  ACHTUNG: {stats['mixed']} Textblock/Textblöcke mischen sichtbaren und unsichtbaren Text – sie "
-                "bleiben unverändert, alter unsichtbarer Text kann daher doppelt vorkommen.\n")
+            log("  " + T("ACHTUNG: Sichtbarer und unsichtbarer Text sind an {n} Stellen vermischt. Dort bleibt der alte unsichtbare Text, er kann "
+                         "doppelt vorkommen.", n=stats["mixed"]) + "\n")
         return True
     except Exception as e:   # z.B. beschädigter Inhaltsstrom -> alte Ebene bleibt, OCR läuft trotzdem
-        log(f"  ACHTUNG: Die alte Textebene konnte nicht entfernt werden ({e}) – sie bleibt erhalten, "
-            "Text kann daher doppelt vorkommen.\n")
+        log("  " + T("ACHTUNG: Die alte Textebene ließ sich nicht entfernen ({fehler}). Text kann doppelt vorkommen.", fehler=e) + "\n")
         return False
 
 
@@ -3700,8 +3726,7 @@ def _ocr_page_low_memory(page, rotation, pool, threads, fast, log, i, fraktur="a
     work = max(area * dpi ** 2, min(area * MAIN_DPI ** 2, MAX_MPIXELS * 1e6))
     RENDER_MPIXELS = min(RENDER_MPIXELS, area * dpi ** 2 / 4e6)
     MAX_MPIXELS = min(MAX_MPIXELS, work / 4e6)
-    log(f"  ACHTUNG: Zu wenig Arbeitsspeicher für Seite {i + 1} – sie wird mit halber Auflösung gelesen "
-        "(Erkennung kann ungenauer sein).\n")
+    log("  " + T("ACHTUNG: Zu wenig Arbeitsspeicher für Seite {seite}, sie wird mit halber Auflösung gelesen.", seite=i + 1) + "\n")
     try:
         pimg = render_page(page)
         pimg.rotation = rotation
@@ -3709,8 +3734,7 @@ def _ocr_page_low_memory(page, rotation, pool, threads, fast, log, i, fraktur="a
         return ocr_page(pimg, pool, threads, fast)[0]
     except Exception as e:                                         # noqa: BLE001
         if _out_of_memory(e):
-            raise OcrError(f"Zu wenig Arbeitsspeicher für Seite {i + 1} – bitte andere Programme schließen "
-                           "und erneut versuchen.") from e
+            raise OcrError(T("Zu wenig Arbeitsspeicher für Seite {seite}. Bitte andere Programme schließen und erneut versuchen.", seite=i + 1)) from e
         raise
     finally:
         MAX_MPIXELS, RENDER_MPIXELS = old
@@ -3722,7 +3746,7 @@ class Stufenzeiten:
     NAMEN = (("render", "Rendern"), ("s1", "Hauptlesung"), ("osd", "Ausrichtung/Schrift"), ("s2", "Nachlese"),
              ("nach", "Nachbearbeitung"), ("bereiche", "Fraktur/Entzerren"), ("p_warten", "Warten auf PaddleOCR"),
              ("p", "PaddleOCR"), ("formeln", "Formeln"), ("vl", "Handschrift"), ("abgleich", "Abgleich"),
-             ("vorlage", "Folienvorlage"),
+             ("vorlage", "Wiederkehrendes"),
              ("schreiben", "Textebene"),
              ("speichern", "Speichern"))
 
@@ -3748,7 +3772,7 @@ class Stufenzeiten:
 
     def text(self):
         with self.lock:
-            teile = [f"{name} {self.t[k]:.0f} s" for k, name in self.NAMEN if self.t[k] >= 0.5]
+            teile = [f"{T(name)} {self.t[k]:.0f} s" for k, name in self.NAMEN if self.t[k] >= 0.5]
         return ", ".join(teile) or "–"
 
 
@@ -3958,9 +3982,8 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dien
                 if pending and sum(leicht.get(i, m) for i, _, m in pending) + need > budget:
                     return                    # erst rendern, wenn eine laufende Seite fertig (oder leicht) ist
                 if need > budget:
-                    log(f"  Hinweis: Seite {next_page + 1} braucht voraussichtlich {need / 2 ** 30:.1f} GB "
-                        f"Arbeitsspeicher (frei: {_available_memory() / 2 ** 30:.1f} GB) – sie wird allein "
-                        "bearbeitet.\n")
+                    log("  " + T("Hinweis: Seite {seite} braucht etwa {gb} GB Arbeitsspeicher (frei: {frei} GB) und wird allein bearbeitet.", seite=next_page + 1,
+                                 gb=komma(need / 2 ** 30), frei=komma(_available_memory() / 2 ** 30)) + "\n")
                 try:
                     t_render = time.perf_counter()
                     pimg = render_page(page, dpi)  # nur im Hauptthread (PyMuPDF ist nicht threadsicher)
@@ -4038,7 +4061,7 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dien
                     dienst.abbrechen()
                 if activity:
                     activity([])
-                raise OcrError("Abgebrochen.")
+                raise OcrError(T("Abgebrochen"))
             # Fertige Seiten sofort übernehmen (auch außer der Reihe) – eine langsame Seite hält die
             # anderen nicht auf, und die nächste Seite kann schon gerendert werden
             finished = wait([f for _, f, _ in pending], timeout=0.25, return_when=FIRST_COMPLETED).done
@@ -4052,7 +4075,7 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dien
                 try:
                     words, _ = fut.result()
                 except OcrTimeout as e:                            # alle Hauptvarianten hängen
-                    log(f"  ACHTUNG: Seite {i + 1} konnte nicht gelesen werden ({e}) – sie bleibt ohne Text.\n")
+                    log("  " + T("ACHTUNG: Seite {seite} konnte nicht gelesen werden ({fehler}) und bleibt ohne Text.", seite=i + 1, fehler=e) + "\n")
                     words = []
                 except Exception as e:                             # noqa: BLE001
                     if not _out_of_memory(e):
@@ -4071,7 +4094,7 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dien
                     try:
                         words = _ocr_page_low_memory(doc[i], lese_lage[i], tess_pool, threads, fast, log, i, fraktur)
                     except OcrTimeout as e:
-                        log(f"  ACHTUNG: Seite {i + 1} konnte nicht gelesen werden ({e}) – sie bleibt ohne Text.\n")
+                        log("  " + T("ACHTUNG: Seite {seite} konnte nicht gelesen werden ({fehler}) und bleibt ohne Text.", seite=i + 1, fehler=e) + "\n")
                         words = []
                 render_waits = False                               # Speicher frei geworden
                 spaeter = False
@@ -4084,10 +4107,10 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dien
                 done_pages += 1
                 info = stand.ende(i)
                 if info:
-                    how = ([f"{info[0]:.0f} s"] + (["mit PaddleOCR"] if info[1] else [])
+                    how = ([f"{info[0]:.0f} s"] + ([T("mit PaddleOCR")] if info[1] else [])
                            + (["Fraktur"] if any(w.var == FRAKTUR_VAR for w in words) else [])
-                           + (["Bild entzerrt"] if any(w.var == ENTZERRT_VAR for w in words) else []))
-                    log(f"  Seite {i + 1}: {len(words)} Wörter ({', '.join(how)})\n")
+                           + ([T("Bild entzerrt")] if any(w.var == ENTZERRT_VAR for w in words) else []))
+                    log("  " + Tn(len(words), "Seite {seite}: {n} Wort ({wie})", "Seite {seite}: {n} Wörter ({wie})", seite=i + 1, wie=", ".join(how)) + "\n")
             submit_more()
             part, aktiv = stand.stand()
             if progress and done_pages + part != last[0]:
@@ -4109,8 +4132,7 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dien
         for i, (ws, vw) in fertig.items():
             schreiben(i, ws, vw)
         if vorlagenschrift.stellen:
-            log(f"  Schrift der Folienvorlage (Logo o. Ä.): {vorlagenschrift.stellen} Stellen auf allen Folien einheitlich "
-                "gelesen\n")
+            log("  " + T("Wiederkehrende Schrift (Logo o. Ä.): {n} Stellen auf allen Seiten einheitlich gelesen", n=vorlagenschrift.stellen) + "\n")
     return n, total_words
 
 
@@ -4157,33 +4179,33 @@ def process_pdf(src, dst, log=print, progress=None, cancel=None, auto_rotate=Tru
     if fraktur not in ("auto", "immer", "aus"):
         raise ValueError(f"fraktur: auto, immer oder aus, nicht {fraktur!r}")
     if not TESSERACT.exists():
-        raise OcrError(f"Tesseract nicht gefunden: {TESSERACT}")
+        raise OcrError(T("Tesseract nicht gefunden: {pfad}", pfad=TESSERACT))
     for lang in (LANG,):
         if not (TESSDATA / f"{lang}.traineddata").exists():
-            raise OcrError(f"Sprachdatei fehlt: {TESSDATA / (lang + '.traineddata')}")
+            raise OcrError(T("Sprachdatei fehlt: {pfad}", pfad=TESSDATA / (lang + ".traineddata")))
     if not GLYPHLESS_TTF.is_file():
-        raise OcrError(f"Schriftdatei für die Textebene fehlt: {GLYPHLESS_TTF}")
+        raise OcrError(T("Datei fehlt: {pfad}", pfad=GLYPHLESS_TTF))
     if not lexicon.hauptliste().is_file():
-        raise OcrError(f"Wortliste fehlt: {lexicon.hauptliste()}")
+        raise OcrError(T("Wortliste fehlt: {pfad}", pfad=lexicon.hauptliste()))
 
     ZEITEN.neu()
     with tempfile.TemporaryDirectory() as tmp:
         doc = pymupdf.open(src)
         try:
             if doc.needs_pass:
-                raise OcrError("Die PDF ist passwortgeschützt.")
+                raise OcrError(T("Die PDF ist passwortgeschützt."))
             if has_invisible_text(doc):
-                log("  Vorhandene (alte) OCR-Textebene wird ersetzt.\n")
+                log("  " + T("Die vorhandene OCR-Textebene wird ersetzt.") + "\n")
                 stripped = Path(tmp) / "stripped.pdf"
                 if strip_old_ocr(src, stripped, log):
                     doc.close()
                     doc = pymupdf.open(stripped)
             if fraktur == "immer" and FRAKTUR_LANG:
-                log(f"  Fraktur: jede Seite wird zusätzlich mit dem Fraktur-Modell ({FRAKTUR_LANG}) geprüft.\n")
+                log("  " + T("Fraktur: Jede Seite wird zusätzlich mit dem Fraktur-Modell gelesen.") + "\n")
             elif fraktur != "aus" and not FRAKTUR_LANG:
-                log("  Hinweis: kein Fraktur-Modell in tessdata – Frakturschrift wird nur normal gelesen.\n")
+                log("  " + T("Hinweis: Kein Fraktur-Modell in tessdata, Fraktur wird nur normal gelesen.") + "\n")
             if doc.get_sigflags() > 0:
-                log("  Hinweis: Die PDF ist digital signiert – die Signatur der Kopie wird ungültig.\n")
+                log("  " + T("Hinweis: Die PDF ist digital signiert. Die Signatur gilt nur für das Original, nicht für die Kopie.") + "\n")
             dienst = None
             if folien:
                 ok, why = folienmodus.verfuegbar()
@@ -4195,9 +4217,8 @@ def process_pdf(src, dst, log=print, progress=None, cancel=None, auto_rotate=Tru
                     # selbst oder lagerte stark aus; also gar nicht erst starten
                     if alt is not None:
                         sitzung.close()
-                    log(f"  Hinweis: zu wenig freier Arbeitsspeicher für PaddleOCR (frei: {free / 2 ** 30:.1f} GB, "
-                        f"nötig etwa {folienmodus.PADDLE_RESERVE / 2 ** 30:.1f} GB) – gelesen wird ohne PaddleOCR. "
-                        "Andere Programme schließen hilft.\n")
+                    log("  " + T("Hinweis: Zu wenig freier Arbeitsspeicher für PaddleOCR (frei: {frei} GB, nötig etwa {gb} GB). Gelesen wird ohne PaddleOCR; "
+                                 "andere Programme zu schließen hilft.", frei=komma(free / 2 ** 30), gb=komma(folienmodus.PADDLE_RESERVE / 2 ** 30)) + "\n")
                 elif ok:
                     if alt is not None:
                         dienst = alt
@@ -4208,11 +4229,11 @@ def process_pdf(src, dst, log=print, progress=None, cancel=None, auto_rotate=Tru
                             sitzung.dienst = dienst
                     dienst.mit_formeln = formeln
                     if free < folienmodus.PADDLE_RESERVE + 2 ** 30:
-                        log(f"  Hinweis: PaddleOCR braucht bis zu {folienmodus.PADDLE_RESERVE / 2 ** 30:.1f} GB "
-                            f"Arbeitsspeicher (frei: {free / 2 ** 30:.1f} GB) – reicht er nicht, werden Seiten "
-                            "ohne PaddleOCR gelesen. Andere Programme schließen hilft.\n")
+                        log("  " + T("Hinweis: PaddleOCR braucht bis zu {gb} GB Arbeitsspeicher (frei: {frei} GB). Reicht er nicht, werden Seiten ohne "
+                                     "PaddleOCR gelesen; andere Programme zu schließen hilft.", frei=komma(free / 2 ** 30),
+                                     gb=komma(folienmodus.PADDLE_RESERVE / 2 ** 30)) + "\n")
                 else:
-                    log(f"  Hinweis: Folienmodus nicht verfügbar – {why} Gelesen wird ohne PaddleOCR.\n")
+                    log("  " + T("Hinweis: {grund} Gelesen wird ohne PaddleOCR.", grund=why) + "\n")
             cv_threads = cv2.getNumThreads()
             try:
                 n, total_words = _process_doc(doc, progress, cancel, auto_rotate, fast, log, dienst, activity,
@@ -4227,13 +4248,11 @@ def process_pdf(src, dst, log=print, progress=None, cancel=None, auto_rotate=Tru
             # lehnen die Datei ab ("Loop detected in /Pages structure"), Browser zeigen sie trotzdem an
             doc.save(dst, garbage=2, deflate=True)
             ZEITEN.seit("speichern", t_speichern)
-            log(f"  Rechenzeit nach Stufen (parallele Seiten addiert): {ZEITEN.text()}\n")
+            log("  " + T("Rechenzeit nach Stufen (parallele Seiten addiert): {zeiten}", zeiten=ZEITEN.text()) + "\n")
             if ZEITEN.seiten_gleich:
-                log(f"  {ZEITEN.seiten_gleich} von {n} Seiten sehen ohne ihren echten Text aus wie eine frühere "
-                    "(z.B. nur das Logo der Vorlage) und wurden nicht erneut gelesen\n")
+                log("  " + T("{k} von {n} Seiten haben dieselben Bilder wie eine frühere und wurden nicht noch einmal gelesen", k=ZEITEN.seiten_gleich, n=n) + "\n")
             if dienst is not None and ZEITEN.seiten_ohne_paddle:
-                log(f"  PaddleOCR nicht nötig auf {ZEITEN.seiten_ohne_paddle} von {n} Seiten (kein eigener "
-                    "Bildinhalt, nur echter Text und Bilder der Folienvorlage)\n")
+                log("  " + T("PaddleOCR nicht nötig auf {k} von {n} Seiten (kein Bild mit eigenem Inhalt)", k=ZEITEN.seiten_ohne_paddle, n=n) + "\n")
         finally:
             doc.close()     # sonst bleibt die Zwischendatei gesperrt (Windows)
     return n, total_words

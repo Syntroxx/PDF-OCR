@@ -18,7 +18,7 @@ Mit --qwen SERVER MODELL BILDTEIL liest Qwen3.5-9B die Blöcke (llama-server von
 PaddleOCR-VL: Handschrift liest es besser (Entwicklungsseiten 2026-12-23: 931 statt 866 von 1017 Wörtern) und mehr als doppelt so
 schnell. Von PaddleOCR-VL bleibt nur das Layoutmodell, das große Modell wird nicht geladen. Der Server läuft auf diesem Rechner,
 hört nur auf 127.0.0.1 mit einem zufälligen Schlüssel und endet mit diesem Dienst.
-Mit --probe (grafikkarte_einrichten.cmd): Modell laden (beim ersten Mal herunterladen), ein Probebild lesen, {"probe": Text}
+Mit --probe (teile.py): Modell laden (beim ersten Mal herunterladen), ein Probebild lesen, {"probe": Text}
 melden und enden (Rückgabe 0, bei einem Fehler {"fehler": …} und 1)."""
 import base64
 import collections
@@ -71,7 +71,7 @@ def _mit_uns_beenden(proc):
     g.flags = 0x2000                                    # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
     if not (job and k.SetInformationJobObject(job, 9, ctypes.byref(g), ctypes.sizeof(g))
             and k.AssignProcessToJobObject(job, int(proc._handle))):
-        raise OSError(ctypes.get_last_error(), "llama-server lässt sich nicht an diesen Prozess binden")
+        raise OSError(ctypes.get_last_error(), "cannot bind llama-server to this process")
     return job
 
 
@@ -125,14 +125,14 @@ class Qwen:
         t0 = time.monotonic()
         while time.monotonic() - t0 < self.START:
             if self.proc.poll() is not None:
-                raise RuntimeError(f"llama-server endete beim Start (Rückgabe {self.proc.returncode})")
+                raise RuntimeError(f"llama-server exited during startup (code {self.proc.returncode})")
             try:
                 if self._hole("/health").status == 200:
                     return
             except OSError:
                 pass
             time.sleep(0.2)
-        raise RuntimeError("llama-server wird nicht bereit")
+        raise RuntimeError("llama-server did not become ready")
 
     def _block(self, bild):
         """Ein Blockbild (BGR) -> Text; "" für eine Antwort, die kein Ende fand (das Modell lief im Kreis)"""
@@ -158,7 +158,7 @@ class Qwen:
                 texte.append("")
             except (OSError, ValueError, KeyError, IndexError):
                 if self.neustarts >= self.NEUSTARTS:
-                    raise RuntimeError("llama-server stürzt wiederholt ab")
+                    raise RuntimeError("llama-server keeps crashing")
                 self.neustarts += 1
                 self._starte()
                 self.warte()
@@ -178,7 +178,7 @@ if "--qwen" in sys.argv[1:]:
     try:                                                # gleich starten: Er lädt, während PaddlePaddle startet
         qwen = Qwen(*sys.argv[sys.argv.index("--qwen") + 1:][:3])
     except Exception as e:                              # noqa: BLE001
-        send({"fehler": f"Qwen nicht verfügbar: {e}"})
+        send({"fehler": f"Qwen: {e}"})
         sys.exit(1)
 
 try:
@@ -229,7 +229,7 @@ try:
         batch_sampler = type("Stapel", (), {"batch_size": 1})()
 
         def predict(self, *a, **k):
-            raise RuntimeError("PaddleOCR-VL ist nicht geladen")
+            raise RuntimeError("PaddleOCR-VL is not loaded")
 
         def close(self):
             pass
@@ -248,7 +248,7 @@ try:
     if qwen is not None:
         qwen.warte()
 except Exception as e:                                  # noqa: BLE001
-    send({"fehler": f"{'Qwen' if qwen is not None else 'PaddleOCR-VL'} nicht verfügbar: {e}"})
+    send({"fehler": f"{'Qwen' if qwen is not None else 'PaddleOCR-VL'}: {e}"})
     if qwen is not None:
         qwen.ende()
     sys.exit(1)

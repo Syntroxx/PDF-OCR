@@ -70,7 +70,7 @@ try:
     if GPU or GPU_ZEILEN:
         import paddle
         if not paddle.device.is_compiled_with_cuda() or paddle.device.cuda.device_count() < 1:
-            raise RuntimeError("keine nutzbare NVIDIA-Grafikkarte")
+            raise RuntimeError("no usable NVIDIA graphics card")
     if GPU_ZEILEN:
         ocr = PaddleOCR(lang="de", use_doc_orientation_classify=False, use_doc_unwarping=False,
                         use_textline_orientation=False, text_det_box_thresh=DET_BOX_THRESH, **ZEILEN_MODELLE, **GERAET)
@@ -83,7 +83,7 @@ try:
         formel_modelle = (LayoutDetection(model_name=LAYOUT_MODELL, **GERAET),
                           FormulaRecognition(model_name=FORMEL_MODELL, **GERAET))
 except Exception as e:                                  # noqa: BLE001
-    send({"fehler": f"PaddleOCR nicht verfügbar: {e}"})
+    send({"fehler": f"PaddleOCR: {e}"})
     sys.exit(1)
 send({"bereit": True})
 
@@ -169,7 +169,7 @@ for line in sys.stdin:
             send({"polys": zeilen_finden(req["zeilen_finden"])})
             continue
         if GPU_ZEILEN and "polys" not in req:
-            raise ValueError("ohne gefundene Zeilen (polys) liest dieser Dienst nicht")
+            raise ValueError("this service needs detected lines (polys)")
         # return_word_box: Wortboxen aus den Zeichenpositionen des Erkennungsmodells
         res = zeilen_lesen(req["bild"], req["polys"]) if "polys" in req else ocr.predict(req["bild"], return_word_box=True)[0]
         send({"zeilen": [(t, float(s), [float(v) for v in b],

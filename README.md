@@ -1,70 +1,66 @@
 # PDF-OCR
 
-> **English:** PDF-OCR is a portable Windows program that makes scanned PDFs searchable by laying an invisible
-> text layer over the pages. It is tuned for German documents (Tesseract with German dictionaries, Fraktur) and
-> also reads lecture slides, handwriting and formulas with PaddleOCR (optionally Qwen3.5-9B on an NVIDIA GPU for
-> handwriting; the GPU then also reads the formulas much faster). It reads offline; the user interface and the
-> manual are in German. From [Releases](https://github.com/Syntroxx/PDF-OCR/releases/latest), either download the portable
-> ZIP, unpack it and start `PDF-OCR.exe`, or run `PDF-OCR_einrichten.cmd`: it installs the small base program (120 MB, no
-> admin rights) and then lets you tick which parts to download.
-> License: GNU AGPL-3.0.
+Makes scanned PDFs searchable. The program puts an invisible text layer over each page, so you can search, select and copy
+the text. The pages look the same as before.
 
-Portables Windows-Programm, das gescannte PDFs durchsuchbar macht: Es legt eine unsichtbare Textebene über die
-Seiten, so dass sich der Text suchen, markieren und kopieren lässt. Das Aussehen der Seiten bleibt unverändert.
+[Deutsche Version](README.de.md)
 
-- **Texterkennung** mit Tesseract 5 (Deutsch, mit Wortlisten und Fachwörterbuch) und eigener Nachlese
-  unsicherer Wörter.
-- **Folienmodus:** Bildtext auf Vorlesungsfolien (Diagramme, Tabellen, Screenshots) und Handschrift liest
-  zusätzlich PaddleOCR; beide Lesungen werden Wort für Wort abgeglichen.
-- **Formeln** (im Folienmodus): Formeln, auch handgeschriebene, kommen als lesbarer Text in die Textebene,
-  z. B. `√(5² + 2²) = √29` statt zerlegter Zeichen (PP-DocLayout und PP-FormulaNet).
-- **Handschrift mit Grafikkarte** (optional, im Folienmodus): Auf einer NVIDIA-Grafikkarte schreibt zusätzlich
-  Qwen3.5-9B (in llama.cpp, auf dem eigenen Rechner) Hefte und Mitschriften ab; sein Text ersetzt Blöcke, in denen das
-  Programm Unsinn liest. Unabhängig gemessen an 24 Seiten fremder Handschrift: 87 statt 64 % der Wörter richtig, dabei
-  weniger als halb so viele falsche. Gedruckte Seiten bleiben unverändert beim Programm. Die Formeln liest dann ebenfalls die
-  Grafikkarte, mit denselben Modellen viel schneller, und die Zeilen, die PaddleOCR auf dem Prozessor findet.
-  Der Schalter in den Einstellungen lädt es dazu (rund 10 GB aus dem Internet, möglichst 12 GB Grafikspeicher).
-- **Fraktur:** Alte Drucke in gebrochener Schrift erkennt das Programm selbst und liest sie mit einem eigenen Modell.
-- Liest ohne Internet und läuft ohne Installation auch vom USB-Stick. Oder klein anfangen: Das Einrichtungsskript lädt nur
-  das Grundprogramm, alles Weitere kommt per Haken dazu.
+![PDF-OCR main window](docs/screenshot_en.png)
 
-## Herunterladen und benutzen
+- **Private:** everything runs on your computer. No account, no upload.
+- **Two engines:** Tesseract reads every page. PaddleOCR also reads scans and images, and the program keeps the better reading
+  word by word.
+- **German and English**, detected page by page, and old prints in Fraktur type.
+- **Formulas** become readable text such as `√(5² + 2²) = √29`.
+- **Handwriting** with the Qwen vision model on an NVIDIA graphics card (optional).
+- User interface in English and German.
 
-Für Windows 10/11 (64 Bit), beides unter [Releases](https://github.com/Syntroxx/PDF-OCR/releases/latest):
+## Install
 
-- **Mit dem Einrichtungsskript:** `PDF-OCR_einrichten.cmd` herunterladen und starten. Es lädt das Grundprogramm (rund
-  120 MB), legt Verknüpfungen an und braucht keine Administratorrechte. Danach wählt man mit Haken, was dazugeladen werden
-  soll: Folienmodus (0,4 GB), Formeln (0,8 GB), Handschrift mit Grafikkarte (rund 10 GB). Das geht auch später, mit den
-  Schaltern in den Einstellungen. Noch einmal gestartet aktualisiert das Skript das Programm. Windows fragt beim ersten Start
-  nach, weil das Skript nicht signiert ist.
-- **Portabel:** `PDF-OCR_portable.zip` (1,3 GB, Folienmodus und Formeln liegen bei) entpacken und `PDF-OCR.exe` starten.
+Download **[PDF-OCR_Setup.exe](https://github.com/Syntroxx/PDF-OCR/releases/latest/download/PDF-OCR_Setup.exe)** and run it.
+It needs no administrator rights, lets you choose the optional parts and updates an existing installation.
 
-Dann PDFs ins Fenster ziehen. Die ausführliche Anleitung steht in [LIESMICH.txt](LIESMICH.txt), die Versionsnummer in der
-Titelleiste. Die übrigen Dateien eines Release lädt das Skript oder das Programm selbst.
+If you prefer not to install anything, unpack
+[PDF-OCR_portable.zip](https://github.com/Syntroxx/PDF-OCR/releases/latest/download/PDF-OCR_portable.zip) (1.3 GB) and start
+`PDF-OCR.exe`.
 
-## Selbst bauen
+You need Windows 10 or 11 (64-bit). The files are not signed, so Windows asks before the first start: choose *More info*, then
+*Run anyway*.
 
-Voraussetzungen auf dem Bau-Rechner (Windows):
+## How accurate is it?
 
-- Python 3.12 (64 Bit) mit `pyinstaller`, `pymupdf`, `opencv-python-headless`, `numpy`, `pikepdf`, `pefile`
-- Tesseract 5 in `C:\Program Files\Tesseract-OCR` (Windows-Build der UB Mannheim)
-- für den Folienmodus die PaddleOCR-Umgebung im Ordner `paddle`: `paddle_einrichten.cmd` richtet sie mit den
-  Paketversionen aus `paddle_versionen.txt` ein; die Modelle lädt PaddleOCR beim ersten Lauf im Folienmodus nach
-  `%USERPROFILE%\.paddlex`
+Measured on documents that were never used during development. A third of the printed pages were degraded to look like mediocre
+scans. Every word counts, including numbers and formulas.
 
-Dann baut
+| Test material | Words read correctly |
+|---|---|
+| Printed, German: 80 pages from 53 documents | 97 % |
+| Printed, English: 40 pages from 28 documents | 96 % |
+| Handwriting, German: 48 pages from an open data set | 92 % |
 
-    python build_portable.py
+Numbers for accuracy "Best". Handwriting needs the graphics card.
 
-die ZIP `PDF-OCR_portable.zip` neben dem Programmordner (`--ohne-paddle`: kleine Fassung ohne PaddleOCR) und dasselbe
-Programm in Teilen für das Einrichtungsskript: `PDF-OCR_programm.zip`, `PDF-OCR_teil_folien.zip` und
-`PDF-OCR_teil_formeln.zip`. Adressen und Prüfsummen der Teile stehen in `teile.json`. Die Umgebung für „Handschrift mit
-Grafikkarte“ (`paddle_gpu`) kommt in keine ZIP; `teile.py` richtet sie auf dem Zielrechner mit den Paketversionen aus
-`grafikkarte_versionen.txt` ein.
+## Command line
 
-## Lizenz
+```
+PDF-OCR.exe --batch --accuracy=best --formulas OUTPUT_FOLDER file1.pdf file2.pdf
+```
 
-GNU AGPL-3.0 (siehe [LICENSE](LICENSE)), weil das Programm PyMuPDF (AGPL-3.0) verwendet. Die mitgelieferten Teile
-und ihre Lizenzen stehen in [LIESMICH.txt](LIESMICH.txt) unter „Enthaltene Software und Lizenzen“. Das
-Fraktur-Modell `frak2021` von Stefan Weil (Universitätsbibliothek Mannheim) steht unter CC0 1.0
-([Zenodo, DOI 10.5281/zenodo.10125246](https://doi.org/10.5281/zenodo.10125246)).
+All options are listed in the [manual](docs/README.txt).
+
+## Build it yourself
+
+On Windows with Python 3.12 (64-bit):
+
+1. `pip install pyinstaller pymupdf opencv-python-headless numpy pikepdf pefile pillow`
+2. Install Tesseract 5 ([UB Mannheim build](https://github.com/UB-Mannheim/tesseract/wiki)) and
+   [Inno Setup 7](https://jrsoftware.org/isinfo.php).
+3. Run `paddle_einrichten.cmd`, which sets up PaddleOCR in the folder `paddle`, and read one file with accuracy "Best" so that
+   PaddleOCR downloads its models.
+4. `python build_portable.py` creates `PDF-OCR_portable.zip` and `PDF-OCR_Setup.exe` next to the project folder.
+
+The code and its comments are in German. Texts of the user interface are translated in `texte_en.py`.
+
+## License
+
+GNU AGPL-3.0, because the program uses PyMuPDF. The included software is listed in [LICENSES.txt](docs/LICENSES.txt).

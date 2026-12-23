@@ -322,8 +322,7 @@ RING_STEPS = 72              # Fortschrittsring in 5°-Schritten (je Schritt ein
 
 def icon(name, size, color=None, fraction=None):
     """Einfache Symbole: Status wait/run/done/fail/cancel, doc (Dokument mit Pfeil), plus, play, stop,
-    share, folder, sun, moon, info (ⓘ), sidebar, gear, x (✕), kasten und haken (leeres Kästchen, Kästchen mit Haken). "run" mit
-    fraction (0..1): Fortschrittsring,
+    share, folder, sun, moon, info (ⓘ), sidebar, gear, x (✕). "run" mit fraction (0..1): Fortschrittsring,
     gefüllt von 12 Uhr im Uhrzeigersinn."""
     color = color or TEXT2
     if name == "run":
@@ -402,11 +401,6 @@ def icon(name, size, color=None, fraction=None):
         d.line([(n * .64, n * .16), (n * .64, n * .84)], fill=c, width=lw)
         for y in (.34, .48):
             d.line([(n * .73, n * y), (n * .85, n * y)], fill=c, width=max(SS, lw // 2))
-    elif name == "kasten":
-        d.rounded_rectangle((lw / 2, lw / 2, n - lw / 2, n - lw / 2), n * .24, outline=c, width=max(SS, int(n * .07)))
-    elif name == "haken":
-        d.rounded_rectangle((0, 0, n - 1, n - 1), n * .24, fill=c)
-        d.line([(n * .25, n * .53), (n * .43, n * .71), (n * .76, n * .3)], fill=white, width=int(n * .13), joint="curve")
     elif name == "x":                         # ✕ (Schließen)
         w = max(SS, int(n * .13))
         d.line([(n * .2, n * .2), (n * .8, n * .8)], fill=c, width=w)
@@ -514,7 +508,7 @@ class Toggle(tk.Canvas):
         self.w, self.h = px(width), px(height)
         super().__init__(parent, width=self.w, height=self.h, highlightthickness=0, bd=0, bg=bg or CARD,
                          cursor="hand2")
-        self.var, self.command, self.on_color, self.icons = variable, command, on_color or GREEN, icons
+        self.var, self.command, self.on_color, self.icons, self.gesperrt = variable, command, on_color or GREEN, icons, False
         self.pos = 1.0 if variable.get() else 0.0
         self._trace = variable.trace_add("write", lambda *a: self._animate())
         self.bind("<Button-1>", self._toggle)
@@ -531,9 +525,17 @@ class Toggle(tk.Canvas):
         stoppe(self)
 
     def _toggle(self, e=None):
+        if self.gesperrt:
+            return
         self.var.set(not self.var.get())
         if self.command:
             self.command()
+
+    def sperre(self, gesperrt):
+        """Gesperrt: grau und aus, ohne die gespeicherte Wahl zu ändern"""
+        self.gesperrt = gesperrt
+        self.configure(cursor="arrow" if gesperrt else "hand2")
+        self._draw()
 
     def _animate(self):
         ziel = 1.0 if self.var.get() else 0.0
@@ -549,46 +551,18 @@ class Toggle(tk.Canvas):
 
     def _draw(self):
         w, h = self.w, self.h
-        t = self.pos
+        t = 0.0 if self.gesperrt else self.pos
         self.delete("all")
         track = blend(TRACK, self.on_color, round(t * 16) / 16)      # 17 Farbstufen: begrenzt den Bildspeicher
         self.create_image(0, 0, anchor="nw", image=rounded(w, h, h // 2, track))
         k = h - px(4)
         x = round(px(2) + (w - k - px(4)) * t)
-        self.create_image(x, px(2), anchor="nw", image=rounded(k, k + px(1), k // 2, KNOB, shadow=True))
+        knopf = blend(TRACK, KNOB, 0.35) if self.gesperrt else KNOB
+        self.create_image(x, px(2), anchor="nw", image=rounded(k, k + px(1), k // 2, knopf, shadow=not self.gesperrt))
         if self.icons:
             name = self.icons[1] if t >= 0.5 else self.icons[0]
             col = self.on_color if t >= 0.5 else ORANGE
             self.create_image(x + k // 2, px(2) + k // 2, image=icon(name, k - px(9), col))
-
-
-class Haken(tk.Canvas):
-    """Kästchen zum Ankreuzen (Klick setzt oder entfernt den Haken)"""
-
-    def __init__(self, parent, variable, command=None, bg=None, size=18):
-        self.n = px(size)
-        super().__init__(parent, width=self.n, height=self.n, highlightthickness=0, bd=0, bg=bg or CARD, cursor="hand2")
-        self.var, self.command = variable, command
-        self._trace = variable.trace_add("write", lambda *a: self._draw())
-        self.bind("<Button-1>", self.umschalten)
-        self.bind("<Destroy>", self._cleanup)
-        self._draw()
-
-    def _cleanup(self, e=None):
-        try:
-            self.var.trace_remove("write", self._trace)
-        except (tk.TclError, ValueError):
-            pass
-
-    def umschalten(self, e=None):
-        self.var.set(not self.var.get())
-        if self.command:
-            self.command()
-
-    def _draw(self):
-        self.delete("all")
-        an = self.var.get()
-        self.create_image(0, 0, anchor="nw", image=icon("haken" if an else "kasten", self.n, ACCENT if an else TEXT3))
 
 
 class Segmented(tk.Canvas):

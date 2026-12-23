@@ -1,0 +1,73 @@
+PDF-OCR @VERSION@
+=============
+
+Makes scanned PDFs searchable: the program puts an invisible text layer over the pages so that you can search, select and
+copy the text. The pages look the same as before and the original file is not changed. Everything runs on this computer;
+the internet is only needed to download optional parts.
+
+
+How to use it
+
+  1. Drop PDF files or folders into the window.
+  2. Press "Recognize".
+  3. The result is saved as "Name_OCR.pdf" next to the original.
+
+  Double-click a file to open the result. "Review" shows every page with the recognized words and their text. "Export" also
+  saves the results somewhere else.
+
+
+Settings (the "i" next to each setting explains it)
+
+  Accuracy      Fast: for clean, digitally created PDFs.
+                Normal: reads thoroughly with Tesseract.
+                Best: also reads scans and images with PaddleOCR and picks the better reading for every word. Much more
+                accurate on tables, charts and difficult originals, about half the speed.
+  Formulas      writes formulas as readable text, e.g. √(5² + 2²) = √29. About 8 seconds per formula.
+  Handwriting   reads notebooks and notes with the Qwen model on an NVIDIA graphics card.
+  Blackletter   reads old prints in Fraktur type. The program detects them by itself.
+
+
+Optional parts
+
+  Choose PaddleOCR (@FOLIEN_LADEN@), formulas (@FORMELN_LADEN@) and handwriting (10 GB) during setup, or switch them on later in the
+  settings; the program then downloads them. An interrupted download continues the next time you start the program. The
+  portable ZIP already contains PaddleOCR and formulas.
+
+
+Your own words
+
+  Add names and technical terms to wordlists\eigene_woerter.txt, one word per line. The program then no longer takes them for
+  misreadings and corrects similar readings to them.
+
+
+Languages
+
+  The program reads German and English documents and detects the language of each page by itself. Other languages in Latin
+  script work, but without dictionary support.
+
+
+Without a window
+
+  PDF-OCR.exe --batch --accuracy=best --formulas OUTPUT_FOLDER file1.pdf file2.pdf
+
+  --accuracy=fast|normal|best   --formulas   --handwriting   --fraktur=auto|always|off   --language=de|en
+  PDF-OCR.exe --download folien formeln vl  downloads optional parts (PaddleOCR, formulas, handwriting).
+
+
+Requirements
+
+  Windows 10 or 11, 64-bit. 5 GB of free memory for "Best". For handwriting an NVIDIA graphics card, ideally with 12 GB of
+  memory, a current driver and 16 GB of free disk space.
+
+
+If something goes wrong
+
+  - Windows warns about an unknown publisher because the program is not signed: "More info", then "Run anyway".
+  - The log under "Show details" lists every page that could not be read, or only in part, and says why.
+  - Portable ZIP: its paths are up to @PFAD@ characters long and Windows usually allows only 260. Do not put the folder too deep.
+  - Report a problem: https://github.com/Syntroxx/PDF-OCR/issues
+
+
+License
+
+  GNU AGPL-3.0. The source code is in the folder "quellcode"; the included software and its licenses are listed in LICENSES.txt.

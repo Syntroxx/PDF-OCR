@@ -61,6 +61,7 @@ import numpy as np
 import pymupdf
 
 import lexicon
+from sprache import T
 
 HERE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 PADDLE_DPI = 200          # Auflösung des Seitenbilds für PaddleOCR (wie im Versuch gemessen)
@@ -1420,9 +1421,9 @@ def _modelle():
 def verfuegbar():
     """Kann der Folienmodus laufen? -> (True, "") oder (False, Grund)"""
     if paddle_python() is None:
-        return False, "Keine PaddleOCR-Umgebung gefunden (Ordner \"paddle\" neben dem Programm)."
+        return False, T("PaddleOCR fehlt (Ordner „paddle“ neben dem Programm).")
     if _leser_script() is None:
-        return False, "paddle_leser.py fehlt."
+        return False, T("Datei fehlt: {pfad}", pfad="paddle_leser.py")
     return True, ""
 
 
@@ -1515,7 +1516,7 @@ class PaddleDienst:
             return True
         except (OSError, RuntimeError, ValueError) as e:
             if self.failures < MAX_FAILURES:            # (sonst beendet von close/abbrechen: kein Fehler)
-                self.log(f"  Hinweis: PaddleOCR startet nicht ({e}) – der Lauf geht ohne PaddleOCR weiter.\n")
+                self.log("  " + T("Hinweis: PaddleOCR startet nicht ({fehler}). Gelesen wird ohne PaddleOCR.", fehler=e) + "\n")
             self.failures = MAX_FAILURES
             self._stop()
             return False
@@ -1550,7 +1551,7 @@ class PaddleDienst:
         threading.Thread(target=self._read, args=(self.proc, self.answers), daemon=True).start()
         msg = self._answer(START_TIMEOUT)
         if not msg or not msg.get("bereit"):
-            raise RuntimeError((msg or {}).get("fehler", "PaddleOCR startet nicht"))
+            raise RuntimeError((msg or {}).get("fehler", T("keine Antwort")))
 
     @staticmethod
     def _read(proc, answers):
@@ -1607,7 +1608,7 @@ class PaddleDienst:
                 self.proc.stdin.flush()
                 msg = self._answer(PAGE_TIMEOUT)
                 if msg is None:
-                    raise RuntimeError("keine Antwort")
+                    raise RuntimeError(T("keine Antwort"))
                 if "fehler" in msg:
                     raise RuntimeError(msg["fehler"])
                 return msg[antwort]
@@ -1616,8 +1617,8 @@ class PaddleDienst:
                     return None
                 self.failures += 1
                 self._stop()
-                more = " – weitere Seiten ohne PaddleOCR" if self.failures >= MAX_FAILURES else ""
-                self.log(f"  Hinweis: PaddleOCR ({e}): Seite ohne Folienmodus gelesen{more}.\n")
+                self.log("  " + T("Hinweis: PaddleOCR ist gescheitert ({fehler}), alle weiteren Seiten werden ohne PaddleOCR gelesen." if self.failures >= MAX_FAILURES
+                                  else "Hinweis: PaddleOCR ist gescheitert ({fehler}), eine Seite wird ohne PaddleOCR gelesen.", fehler=e) + "\n")
                 return None
             finally:
                 path.unlink(missing_ok=True)
@@ -1647,7 +1648,7 @@ class PaddleDienst:
                     self.proc.stdin.flush()
                     msg = self._answer(FORMEL_TIMEOUT)
                 if msg is None:
-                    raise RuntimeError("keine Antwort")
+                    raise RuntimeError(T("keine Antwort"))
                 if "fehler" in msg:
                     raise ValueError(msg["fehler"])
                 return msg["formeln"]
@@ -1657,8 +1658,9 @@ class PaddleDienst:
                 self.formel_aus = True
                 if isinstance(e, RuntimeError) or self.proc is None or self.proc.poll() is not None:
                     self._stop()                        # hängt oder abgestürzt: die nächste Seite startet ihn neu
-                self.log(f"  Hinweis: Formelerkennung{' auf der Grafikkarte' if self.ort == 'gpu' else ''} ({e}) – "
-                         f"{'die Formeln liest jetzt der Prozessor' if self.ort == 'gpu' else 'weitere Seiten ohne Formelerkennung'}.\n")
+                self.log("  " + T("Hinweis: Die Formelerkennung auf der Grafikkarte ist gescheitert ({fehler}), jetzt liest der Prozessor die Formeln."
+                                  if self.ort == "gpu" else "Hinweis: Die Formelerkennung ist gescheitert ({fehler}), weitere Seiten werden ohne sie "
+                                  "gelesen.", fehler=e) + "\n")
                 return None
             finally:
                 path.unlink(missing_ok=True)
@@ -1718,12 +1720,12 @@ class VLDienst(PaddleDienst):
             return True
         except (OSError, RuntimeError, ValueError) as e:
             if self.liest == "Qwen" and self.failures < MAX_FAILURES:
-                self.log(f"  Hinweis: {e} – Handschrift liest PaddleOCR-VL.\n")
+                self.log("  " + T("Hinweis: Qwen startet nicht ({fehler}).", fehler=e) + "\n")
                 self.ohne_qwen = True
                 self._stop()
                 return self._bereit()
             if self.failures < MAX_FAILURES:
-                self.log(f"  Hinweis: PaddleOCR-VL startet nicht ({e}) – der Lauf geht ohne VL weiter.\n")
+                self.log("  " + T("Hinweis: Das Handschrift-Modell startet nicht ({fehler}). Handschrift liest das Programm ohne es.", fehler=e) + "\n")
             self.failures = MAX_FAILURES
             self._stop()
             return False
@@ -1739,7 +1741,7 @@ class VLDienst(PaddleDienst):
             q = None if self.ohne_qwen else qwen()
             self.liest = "Qwen" if q else "PaddleOCR-VL"
             if self.ohne_qwen and not paddle_vl_da():
-                raise RuntimeError("das Modell PaddleOCR-VL ist nicht eingerichtet")
+                raise RuntimeError(T("kein weiteres Modell eingerichtet"))
             self.proc = subprocess.Popen([str(vl_python()), "-I", "-X", "utf8", str(_vl_script()),
                                           *(["--qwen", *map(str, q)] if q else [])],
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -1748,7 +1750,7 @@ class VLDienst(PaddleDienst):
             threading.Thread(target=self._read, args=(self.proc, self.answers), daemon=True).start()
             msg = self._answer(VL_START_TIMEOUT)
             if not msg or not msg.get("bereit"):
-                raise RuntimeError((msg or {}).get("fehler", f"{self.liest} startet nicht"))
+                raise RuntimeError((msg or {}).get("fehler", T("keine Antwort")))
             self.server = msg.get("server")
         finally:
             self.laedt = False
@@ -1809,7 +1811,7 @@ class VLDienst(PaddleDienst):
                     self.proc.stdin.flush()
                     msg = self._answer(VL_TIMEOUT)
                 if msg is None:
-                    raise RuntimeError("keine Antwort")
+                    raise RuntimeError(T("keine Antwort"))
                 if "fehler" in msg:
                     raise RuntimeError(msg["fehler"])
                 return msg
@@ -1818,9 +1820,9 @@ class VLDienst(PaddleDienst):
                     return None
                 self.failures += 1
                 self._stop()
-                more = " – weitere Seiten ohne VL" if self.failures >= MAX_FAILURES else \
-                    " – weiter mit PaddleOCR-VL" if self.liest == "Qwen" else ""
-                self.log(f"  Hinweis: {self.liest} ({e}): Seite ohne VL gelesen{more}.\n")
+                self.log("  " + T("Hinweis: Das Handschrift-Modell ist gescheitert ({fehler}), alle weiteren Seiten werden ohne es gelesen."
+                                  if self.failures >= MAX_FAILURES else
+                                  "Hinweis: Das Handschrift-Modell ist gescheitert ({fehler}), eine Seite wird ohne es gelesen.", fehler=e) + "\n")
                 self.ohne_qwen = True
                 return None
             finally:
@@ -1836,7 +1838,7 @@ class FormelDienstGPU(PaddleDienst):
     PaddlePaddle für CUDA) mit denselben Formelmodellen wie der Prozessor (beigelegt in paddle\\modelle, sonst der
     PaddleX-Speicher). Ein eigener Prozess neben PaddleOCR und PaddleOCR-VL: Formeln warten so weder auf die Zeilen
     noch auf die Handschrift. Startet er nicht oder scheitert er, liest der Prozessor die Formeln (Lesedienste.formeln)."""
-    MODUS, WAS, ERSATZ = "gpu", "Formelerkennung", "die Formeln liest der Prozessor"     # (ZeilenDienstGPU: Zeilen)
+    MODUS, STARTET_NICHT = "gpu", "Hinweis: Die Formelerkennung startet auf der Grafikkarte nicht ({fehler}), der Prozessor liest die Formeln."
 
     def __init__(self, log=print):
         super().__init__(log)
@@ -1852,7 +1854,7 @@ class FormelDienstGPU(PaddleDienst):
             return True
         except (OSError, RuntimeError, ValueError) as e:
             if self.failures < MAX_FAILURES:
-                self.log(f"  Hinweis: {self.WAS} auf der Grafikkarte startet nicht ({e}) – {self.ERSATZ}.\n")
+                self.log("  " + T(self.STARTET_NICHT, fehler=e) + "\n")
             self.failures = MAX_FAILURES
             self._stop()
             return False
@@ -1883,7 +1885,7 @@ class ZeilenDienstGPU(FormelDienstGPU):
     der Dienst des Prozessors die meiste Zeit der Engpass (71 % der Laufzeit belegt, die Seiten warteten auf ihn). Ein
     eigener Prozess: Formeln und PaddleOCR-VL rechnen weiter wie bisher (mit TF32). Startet er nicht oder scheitert er,
     liest der Prozessor die Seite ganz (Lesedienste.lies)."""
-    MODUS, WAS, ERSATZ = "gpu-zeilen", "PaddleOCR", "die Zeilen liest der Prozessor"
+    MODUS, STARTET_NICHT = "gpu-zeilen", "Hinweis: PaddleOCR startet auf der Grafikkarte nicht ({fehler}), der Prozessor liest die Zeilen."
 
     def __init__(self, log=print):
         super().__init__(log)
@@ -1914,7 +1916,7 @@ class ZeilenDienstGPU(FormelDienstGPU):
                     self.proc.stdin.flush()
                     msg = self._answer(PAGE_TIMEOUT)
                 if msg is None:
-                    raise RuntimeError("keine Antwort")
+                    raise RuntimeError(T("keine Antwort"))
                 if "fehler" in msg:
                     raise RuntimeError(msg["fehler"])
                 return msg["zeilen"]
@@ -1923,7 +1925,7 @@ class ZeilenDienstGPU(FormelDienstGPU):
                     return None
                 self.failures = MAX_FAILURES
                 self._stop()
-                self.log(f"  Hinweis: PaddleOCR auf der Grafikkarte ({e}) – die Zeilen liest jetzt der Prozessor.\n")
+                self.log("  " + T("Hinweis: PaddleOCR ist auf der Grafikkarte gescheitert ({fehler}), jetzt liest der Prozessor die Zeilen.", fehler=e) + "\n")
                 return None
             finally:
                 path.unlink(missing_ok=True)

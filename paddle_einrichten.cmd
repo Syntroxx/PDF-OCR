@@ -1,5 +1,5 @@
 @echo off
-rem Richtet den Folienmodus ein: eine eigene Python-Umgebung mit PaddleOCR im Ordner "paddle" neben
+rem Richtet PaddleOCR für die Genauigkeit "Maximal" ein: eine eigene Python-Umgebung mit PaddleOCR im Ordner "paddle" neben
 rem PDF-OCR.exe. Lädt gut 900 MB aus dem Internet (pypi.org); beim ersten Lesen holt PaddleOCR zusätzlich
 rem seine Modelle (ca. 130 MB) nach %USERPROFILE%\.paddlex.
 rem Voraussetzung: Python 3.12 (64 Bit). Fehlt es, bietet das Skript an, es mit winget zu installieren.
@@ -61,7 +61,7 @@ paddle\Scripts\python -c "%STARTPROBE%" >nul 2>nul || (
     goto :ende
 )
 echo.
-echo Fertig. Im Programm erscheint jetzt der Schalter "Folienmodus (PaddleOCR)".
+echo Fertig. Im Programm lässt sich jetzt die Genauigkeit "Maximal" wählen.
 :ende
 pause
 exit /b

@@ -5,8 +5,9 @@
 !/.gitignore
 !/.gitattributes
 !/README.md
+!/README.de.md
+!/docs/
 !/LICENSE
-!/LIESMICH.txt
 !/pdf_ocr.py
 !/engine.py
 !/folienmodus.py
@@ -19,9 +20,11 @@
 !/paddle_versionen.txt
 !/vl_leser.py
 !/teile.py
+!/sprache.py
+!/texte_en.py
 !/teile.json
-!/PDF-OCR_einrichten.cmd
-!/grafikkarte_einrichten.cmd
+!/installer.iss
+!/installer.png
 !/grafikkarte_versionen.txt
 !/glyphless.ttf
 !/pdf-ocr.ico
