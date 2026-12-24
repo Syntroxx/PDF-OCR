@@ -12,11 +12,15 @@ How to use it
   2. Press "Recognize".
   3. The result is saved as "Name_OCR.pdf" next to the original.
 
-  Double-click a file to open the result. "Review" shows every page with the recognized words and their text. "Export" also
-  saves the results somewhere else.
+  Your files are on the left, the selected document on the right. After recognition, "Words" outlines every recognized word; point
+  at one to see what was read. "Text" shows the recognized text of the page so you can select and copy it. Double-click a file to open
+  the result in your PDF viewer. "Export" also saves the results somewhere else.
+
+  Keys: Ctrl+O files, Ctrl+Shift+O folder, Ctrl+Enter recognize, Ctrl+E export, Del remove from the list, Ctrl+K words, Ctrl+T text,
+  Ctrl+plus/minus/0 zoom, left/right arrow previous/next page, Ctrl+comma settings.
 
 
-Settings (the "i" next to each setting explains it)
+Settings
 
   Accuracy      Fast: for clean, digitally created PDFs.
                 Normal: reads thoroughly with Tesseract.
@@ -63,7 +67,7 @@ Requirements
 If something goes wrong
 
   - Windows warns about an unknown publisher because the program is not signed: "More info", then "Run anyway".
-  - The log under "Show details" lists every page that could not be read, or only in part, and says why.
+  - The log under "Details" lists every page that could not be read, or only in part, and says why.
   - Portable ZIP: its paths are up to @PFAD@ characters long and Windows usually allows only 260. Do not put the folder too deep.
   - Report a problem: https://github.com/Syntroxx/PDF-OCR/issues
 

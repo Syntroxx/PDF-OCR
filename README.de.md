@@ -11,6 +11,7 @@ markieren und kopieren lässt. Die Seiten sehen aus wie vorher.
 - **Zwei Texterkennungen:** Tesseract liest jede Seite. PaddleOCR liest Scans und Bilder zusätzlich, und das Programm behält Wort
   für Wort die bessere Lesung.
 - **Deutsch und Englisch**, je Seite selbst erkannt, dazu alte Drucke in Fraktur.
+- **Leicht zu prüfen:** Das Fenster zeigt jede Seite mit den erkannten Wörtern und ihrem Text.
 - **Formeln** werden lesbarer Text wie `√(5² + 2²) = √29`.
 - **Handschrift** mit dem Bildmodell Qwen auf einer NVIDIA-Grafikkarte (optional).
 - Oberfläche auf Deutsch und Englisch.

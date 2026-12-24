@@ -13,7 +13,10 @@
 !/folienmodus.py
 !/paddle_leser.py
 !/lexicon.py
-!/macui.py
+!/arbeiter.py
+!/vorschau.py
+!/einstellungen.py
+!/oberflaeche.py
 !/windrop.py
 !/build_portable.py
 !/paddle_einrichten.cmd

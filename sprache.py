@@ -31,13 +31,13 @@ def aktiv():
     return _aktiv
 
 
-def T(text, **werte):
+def T(text, /, **werte):
     if _aktiv == "en":
         text = EN.get(text, text)
     return text.format(**werte) if werte else text
 
 
-def Tn(n, einzahl, mehrzahl, **werte):
+def Tn(n, einzahl, mehrzahl, /, **werte):
     return T(einzahl if n == 1 else mehrzahl, n=zahl(n), **werte)
 
 

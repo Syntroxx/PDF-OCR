@@ -12,11 +12,15 @@ Benutzen
   2. "Erkennen" drücken.
   3. Das Ergebnis liegt als "Name_OCR.pdf" neben dem Original.
 
-  Ein Doppelklick öffnet das Ergebnis. "Kontrollansicht" zeigt jede Seite mit den erkannten Wörtern und ihrem Text.
-  "Exportieren" speichert die Ergebnisse zusätzlich an einem anderen Ort.
+  Links stehen die Dateien, rechts das gewählte Dokument. Nach der Erkennung umrandet "Wörter" jedes erkannte Wort; die Maus darüber
+  zeigt, was gelesen wurde. "Text" zeigt den erkannten Text der Seite zum Markieren und Kopieren. Ein Doppelklick auf die Datei öffnet
+  das Ergebnis im PDF-Programm, "Exportieren" speichert es zusätzlich an einem anderen Ort.
+
+  Tasten: Strg+O Dateien, Strg+Umschalt+O Ordner, Strg+Eingabe erkennen, Strg+E exportieren, Entf aus der Liste nehmen, Strg+K Wörter,
+  Strg+T Text, Strg+Plus/Minus/0 Zoom, Pfeil links/rechts blättern, Strg+Komma Einstellungen.
 
 
-Einstellungen (das "i" neben jeder Einstellung erklärt sie)
+Einstellungen
 
   Genauigkeit   Schnell: für saubere, digital erzeugte PDFs.
                 Normal: liest gründlich mit Tesseract.
@@ -64,7 +68,7 @@ Wenn etwas nicht klappt
 
   - Windows warnt vor einem unbekannten Herausgeber, weil das Programm nicht signiert ist: "Weitere Informationen", dann
     "Trotzdem ausführen".
-  - Welche Seite nicht oder nur eingeschränkt gelesen wurde, steht mit dem Grund im Protokoll unter "Details anzeigen".
+  - Welche Seite nicht oder nur eingeschränkt gelesen wurde, steht mit dem Grund im Protokoll unter "Details".
   - Portable ZIP: Die Pfade darin sind bis zu @PFAD@ Zeichen lang, und Windows erlaubt meist nur 260. Den Ordner deshalb nicht
     tief verschachtelt ablegen.
   - Fehler melden: https://github.com/Syntroxx/PDF-OCR/issues

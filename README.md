@@ -11,6 +11,7 @@ the text. The pages look the same as before.
 - **Two engines:** Tesseract reads every page. PaddleOCR also reads scans and images, and the program keeps the better reading
   word by word.
 - **German and English**, detected page by page, and old prints in Fraktur type.
+- **Easy to check:** the window shows every page with the recognized words and their text.
 - **Formulas** become readable text such as `√(5² + 2²) = √29`.
 - **Handwriting** with the Qwen vision model on an NVIDIA graphics card (optional).
 - User interface in English and German.

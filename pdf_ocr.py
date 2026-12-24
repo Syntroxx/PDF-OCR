@@ -3,19 +3,17 @@
 Die Erkennung übernimmt engine.py (Tesseract mit mehreren abgestimmten Varianten, Wörterbuch-
 Korrektur, automatisches Geradestellen). Das Original bleibt unverändert; die Ergebnisse werden
 zwischengespeichert, (Einstellung "auto_save") gleich neben dem Original gespeichert – ohne je eine vorhandene Datei
-zu überschreiben – und lassen sich über "Exportieren" an einem frei wählbaren Ort speichern. Die Kontrollansicht
-zeigt eine Ergebnisseite mit umrandeten Wörtern der unsichtbaren Textebene.
-Die Oberfläche ist an macOS-Programme angelehnt (macui.py): Kopfzeile mit den Aktionen, links die Dateiliste
-(Aktionen für die Auswahl über der Liste), rechts die Einstellungen in den Gruppen Erkennung, Speichern und
-Darstellung (über das Zahnrad ausblendbar), unten Status, Fortschritt (nur während der Erkennung) und Details.
+zu überschreiben – und lassen sich über "Exportieren" an einem frei wählbaren Ort speichern.
+Das Fenster (Bausteine in oberflaeche.py): oben die Befehlsleiste, links die Dateien, rechts das gewählte Dokument (vorschau.py), unten Status,
+Fortschritt und auf Wunsch Details. Die Einstellungen sind eine eigene Seite (einstellungen.py).
 Fehlt ein Teil (PaddleOCR, Formeln, Handschrift mit Grafikkarte), lädt ihn die Einstellung, die ihn braucht (teile.py).
 Texte stehen hier auf Deutsch und laufen durch T() (sprache.py, Englisch in texte_en.py).
 """
 
-__version__ = "2.0.0"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
+__version__ = "2.1.0"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
 
 import atexit
-import base64
+import ctypes
 import gc
 import json
 import os
@@ -30,17 +28,21 @@ import time
 import tkinter as tk
 import traceback
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox
 
 import pymupdf
 
+import arbeiter
 import engine
 import folienmodus
-import macui as ui
+import oberflaeche as ui
 import sprache
 import teile
 import windrop
+from arbeiter import Arbeiter
+from einstellungen import Einstellungen, genau_wahl
 from sprache import T, Tn, prozent
+from vorschau import Vorschau, lesetext, ocr_woerter, wort_zahl  # noqa: F401 (die Tests lesen auch mit lesetext und ocr_woerter)
 
 SETTINGS_FILE = engine.HERE / "einstellungen.json"     # liegt neben der .exe (portabel)
 ERSTSTART = engine.HERE / "erststart.json"             # vom Installer: gewählte Sprache, noch zu ladende Teile
@@ -49,8 +51,10 @@ DEFAULTS = {"suffix": "_OCR", "genauigkeit": "maximal", "auto_rotate": True, "op
             "fraktur": "auto", "formeln": True,                  # Formeln erkennen (nur bei "maximal", PP-FormulaNet)
             "vl": True,                                      # Handschrift mit Grafikkarte (Qwen)
             "auto_save": True,                               # Ergebnis gleich neben dem Original speichern
-            "settings_open": True,                           # Einstellungen sichtbar (oder eingeklappt)
-            "last_open_dir": "", "last_export_dir": "", "geometry": "",
+            "last_open_dir": "", "last_export_dir": "",
+            "geometry": "", "skala": 0.0, "maximiert": False,  # Fenster: Lage in Pixeln, Skalierung des Bildschirms dabei
+            "listenbreite": 300,                             # Dateiliste (Punkte)
+            "ansicht": {"zoom": "breite", "woerter": True, "text": False},       # Dokumentansicht (vorschau.py)
             "sprache": "auto",                               # "auto": wie Windows, sonst "de" oder "en"
             "nachladen": [],                                 # Teile, deren Laden beim nächsten Start weitergeht
             "dark": None}                                    # None: Design wie in Windows eingestellt
@@ -65,11 +69,21 @@ def lies_json(pfad):
         return {}
 
 
+def _mit_vorgaben(vorgaben, werte):
+    """Gespeicherte Werte über die Vorgaben legen; Unbekanntes und Werte anderer Art (von Hand verändert, andere Version) fallen weg"""
+    def passt(k, v):
+        if k == "zoom":
+            return v in ("breite", "seite") or type(v) is int and 10 <= v <= 1000
+        return v in (None, True, False) if vorgaben[k] is None else type(v) is type(vorgaben[k])
+    return {k: werte[k] if k in werte and passt(k, werte[k]) else v for k, v in vorgaben.items()}
+
+
 def load_settings():
     alt = lies_json(SETTINGS_FILE)
     if "genauigkeit" not in alt and ("fast" in alt or "folien" in alt):      # Einstellungen von vor Version 2.0
         alt["genauigkeit"] = "schnell" if alt.get("fast") else "maximal" if alt.get("folien", True) else "normal"
-    s = {**DEFAULTS, **{k: v for k, v in alt.items() if k in DEFAULTS}}
+    s = _mit_vorgaben(DEFAULTS, alt)
+    s["ansicht"] = _mit_vorgaben(DEFAULTS["ansicht"], s["ansicht"])
     erst = lies_json(ERSTSTART)
     s.update({k: v for k, v in erst.items() if k in ("sprache", "nachladen")})
     if erst:
@@ -124,53 +138,27 @@ def count_pages(path):
         return 0
 
 
+def unlesbar(path):
+    """Warum sich diese Datei gar nicht erst lesen lässt, in einem verständlichen Satz; "" wenn nichts dagegen spricht"""
+    try:
+        with open(path, "rb"):
+            pass
+        with pymupdf.open(path) as doc:
+            return "" if doc.is_pdf and (doc.needs_pass or len(doc)) else T("Die Datei ist beschädigt oder keine PDF.")
+    except FileNotFoundError:
+        return T("Die Datei gibt es nicht mehr.")
+    except OSError as e:
+        return T("Kein Zugriff auf die Datei: {grund}", grund=e.strerror or e)
+    except Exception:                                               # noqa: BLE001 – MuPDF kennt viele Arten, eine Datei abzulehnen
+        return T("Die Datei ist beschädigt oder keine PDF.")
+
+
 def has_text(path):
     try:
         with pymupdf.open(path) as doc:
             return any(page.get_text("words") for page in doc)
     except Exception:
         return False
-
-
-def ocr_woerter(page):
-    """Wörter der unsichtbaren OCR-Textebene einer Ergebnisseite: [(Wort, Rect)] in der Reihenfolge der Ebene.
-    Nur unsichtbar gesetzter Text (Darstellungsart 3) zählt, Text des PDFs selbst nicht; Wörter werden an
-    Leerzeichen und Textabschnitten getrennt. Koordinaten wie page.get_text(), also ohne Seitendrehung."""
-    out = []
-    for t in page.get_texttrace():
-        if t.get("type") != 3:
-            continue
-        word, box = "", None
-        for c in list(t["chars"]) + [(32, 0, 0, (0, 0, 0, 0))]:
-            if chr(c[0]).isspace():
-                if word:
-                    out.append((word, box))
-                word, box = "", None
-            else:
-                word += chr(c[0])
-                box = pymupdf.Rect(c[3]) if box is None else box | pymupdf.Rect(c[3])
-    return out
-
-
-def lesetext(woerter):
-    """OCR-Wörter (Reihenfolge der Ebene) als Text: eine Zeile je Textzeile – eine neue beginnt, wenn das nächste
-    Wort deutlich höher/tiefer oder wieder weiter links steht."""
-    zeilen, zeile, vorher = [], [], None
-    for w, r in woerter:
-        mitte, hoehe = (r.y0 + r.y1) / 2, r.y1 - r.y0
-        if vorher and (abs(mitte - vorher[0]) > 0.5 * max(hoehe, vorher[1]) or r.x0 < vorher[2] - 1):
-            zeilen.append(" ".join(zeile))
-            zeile = []
-        zeile.append(w)
-        vorher = (mitte, hoehe, r.x1)
-    if zeile:
-        zeilen.append(" ".join(zeile))
-    return "\n".join(zeilen)
-
-
-def wort_zahl(n):
-    """Kurz für Überschriften: „keine Wörter“, „1 Wort“, „1.234 Wörter“."""
-    return Tn(n, "{n} Wort", "{n} Wörter") if n else T("keine Wörter")
 
 
 def ergebnis_stamm(stamm, zusatz):
@@ -226,43 +214,13 @@ def fmt_duration(sec):
 
 
 WAITING, RUNNING, DONE, FAILED, CANCELLED = "wartet", "laeuft", "fertig", "fehler", "abgebrochen"
-STATUS_TEXT = {WAITING: "Wartet", RUNNING: "Wird erkannt", DONE: "Fertig", FAILED: "Fehler", CANCELLED: "Abgebrochen"}
+STATUS_TEXT = {WAITING: "wartet", FAILED: "Fehler", CANCELLED: "abgebrochen"}
 STATUS_ICON = {WAITING: "wait", RUNNING: "run", DONE: "done", FAILED: "fail", CANCELLED: "cancel"}
 # Was an einem fertigen Ergebnis auffällt (item["note"])
 SCHON_DURCHSUCHBAR, KEIN_TEXT, ACHTUNG = "durchsuchbar", "leer", "achtung"
-# Hilfetexte hinter dem „ⓘ“ der Einstellungen (Hinweis beim Überfahren, Klick klappt sie unter der Einstellung auf); jede Zeile für sich
-GENAU_HILFE = ("Schnell: für saubere, digital erzeugte PDFs, zwei- bis dreimal so schnell.",
-               "Normal: gründliche Texterkennung mit Tesseract, auch für Scans und Tabellen.",
-               "Maximal: liest Scans und Bilder zusätzlich mit PaddleOCR. Deutlich genauer bei Tabellen, Diagrammen und schwierigen "
-               "Vorlagen, etwa doppelt so langsam.")
-FORMELN_HILFE = ("Schreibt Formeln, auch handgeschriebene, als lesbaren Text, z. B. √(5² + 2²) = √29. Nur bei Genauigkeit „Maximal“; etwa "
-                 "8 Sekunden je Formel, mit Grafikkarte viel schneller.",)
-VL_HILFE = ("Liest Handschrift mit dem Modell Qwen auf der NVIDIA-Grafikkarte, alles auf diesem Rechner. Formeln und PaddleOCR laufen dann "
-            "ebenfalls dort und viel schneller. Nur bei Genauigkeit „Maximal“; Seiten mit Handschrift dauern etwa 20 bis 40 Sekunden.",)
-VL_BRAUCHT = "Braucht eine NVIDIA-Grafikkarte mit möglichst 12 GB Speicher und 16 GB freien Platz auf der Festplatte."
-FRAKTUR_WAHL = (("auto", "Auto"), ("immer", "Immer"), ("aus", "Aus"))
-FRAKTUR_HILFE = ("Auto: erkennt Fraktur selbst und liest sie mit einem eigenen Modell.",
-                 "Immer: liest jede Seite zusätzlich mit dem Fraktur-Modell, für alte Schriften, die das Programm nicht selbst erkennt. "
-                 "Etwas langsamer.",
-                 "Aus: ohne Fraktur-Modell.")
-ROTATE_HILFE = ("Richtet schiefe, quer liegende und kopfstehende Seiten vor dem Lesen gerade, das verbessert die Erkennung deutlich. Das "
-                "Aussehen der PDF ändert sich nicht.",)
-AUTO_SAVE_HILFE = ("Speichert jedes Ergebnis sofort neben dem Original, mit dem Namenszusatz. Vorhandene Dateien werden nie überschrieben; "
-                   "dann heißt das Ergebnis z. B. „Vertrag_OCR (2).pdf“.",)
-SUFFIX_HILFE = ("Wird an den Namen des Originals angehängt. PDFs, deren Name schon so endet, gelten als frühere Ergebnisse und werden beim "
-                "Hinzufügen übersprungen; „Trotzdem hinzufügen“ nimmt sie doch auf.",)
-OPEN_HILFE = ("Öffnet nach dem Exportieren den Zielordner.",)
-DESIGN_HILFE = ("Auto folgt der Einstellung von Windows.",)
-SPRACHE_HILFE = ("Auto folgt der Einstellung von Windows. Gemeint ist die Sprache des Programms; die der Dokumente erkennt es selbst.",)
-
-
-def hilfe(zeilen):
-    return "\n".join(T(z) for z in zeilen)
-
-
-EINZUG = "   "                  # Abstand der Spalte „Status“ zu den rechtsbündigen Seitenzahlen davor
+LADE_NAMEN = {"folien": "PaddleOCR", "formeln": "Formelerkennung", "vl": "Handschrifterkennung"}        # Zusatzteile in Statuszeile und Meldungen
 RING_MS = 350                   # so lange läuft der Fortschrittsring einem neu gemeldeten Stand nach
-DETAILS_HOEHE = 200             # Höhe der aufgeklappten Details (px bei 100 %)
+DETAILS_HOEHE = 200             # Höhe der aufgeklappten Details (Punkte)
 
 
 class Arbeitsliste(tk.Canvas):
@@ -283,14 +241,14 @@ class Arbeitsliste(tk.Canvas):
         w, h, P = self.winfo_width(), self.winfo_height(), ui.px
         if w < 40:
             return
-        fnt, zeile = ui.font(9), P(20)
+        fnt, zeile = ui.font(12), P(20)
         if not self.aktiv:
             self.create_text(0, P(2), anchor="nw", font=fnt, fill=ui.TEXT3, width=w - P(4),
                              text=T("Hier steht während der Erkennung, was jede Seite gerade tut."))
             return
         platz = max(1, h // zeile)
         zeigen = self.aktiv if len(self.aktiv) <= platz else self.aktiv[:platz - 1]
-        spalte, bw, bh = ui.breite(T("Seite {seite}", seite=888), fnt) + P(8), P(46), P(4)
+        spalte, bw, bh = ui.breite(T("Seite {seite}", seite=888), fnt) + P(8), P(46), P(3)
         for k, a in enumerate(zeigen):
             cy, wartet = k * zeile + zeile // 2, a.ort == "warten"
             self.create_text(0, cy, anchor="w", text=T("Seite {seite}", seite=a.seite), font=fnt, fill=ui.TEXT)
@@ -309,30 +267,32 @@ class Arbeitsliste(tk.Canvas):
 
 class App(tk.Tk):
     AUFRAEUMEN = 3000               # ms zwischen zwei Durchläufen der Speicherbereinigung (_aufraeumen)
+    GROESSE, MINDESTENS = (1180, 760), (920, 560)               # Fenster beim ersten Start und kleinstes (Punkte)
+    LISTE = (220, 640)                                          # Breite der Dateiliste: mindestens, höchstens
+    version = __version__
 
     def __init__(self):
         ui.dpi_aware()
         super().__init__()
+        self.withdraw()                                         # erst zeigen, wenn alles aufgebaut ist
         gc.disable()
         self._aufraeumen()
         self.settings = load_settings()
         sprache.waehle(self.settings["sprache"])
         dark = self.settings.get("dark")
         ui.set_theme(ui.system_dark() if dark is None else dark)      # ohne eigene Wahl: wie Windows
-        ui.init(self)
-        self.title(f"PDF-OCR {__version__}")
-        self.geometry(on_screen(self.settings.get("geometry")) or f"{ui.px(1060)}x{ui.px(680)}")
-        self.minsize(ui.px(880), ui.px(600))
+        self.title("PDF-OCR")
+        self._fenster_setzen()
         self.items = {}                 # iid -> dict(src, rel, pages, status, result, words, secs, exported, …)
         remove_stale_workdirs()
         self.workdir = Path(tempfile.mkdtemp(prefix="pdf-ocr-"))
         atexit.register(shutil.rmtree, self.workdir, True)
         self.running = False
-        self.progress_text, self.activity, self.activity_name = "", [], ""   # für die Statuszeile
+        self.progress_text, self.activity, self.activity_name = "", [], ""   # für Statuszeile und Details
         self.cancel_event = threading.Event()
         self.msgs = queue.Queue()
-        self.counter = 0
-        self.ziehen = True              # lassen sich Dateien ins Fenster ziehen?
+        self.arbeiter = Arbeiter()      # der Prozess, der erkennt
+        self.counter, self.ungezaehlt = 0, []       # ungezaehlt: Dateien, deren Seiten noch zu zählen sind
         self.var_rotate = tk.BooleanVar(value=self.settings["auto_rotate"])
         self.var_open = tk.BooleanVar(value=self.settings["open_folder"])
         self._teile_pruefen()
@@ -344,286 +304,265 @@ class App(tk.Tk):
         self.var_vl = tk.BooleanVar(value=bool(self.settings.get("vl", True)) and self.vl_ok)
         # Fehlende Teile: Schalter (an: wird geladen), Text darunter, Reihenfolge, Thread des laufenden
         self.var_teil = {n: tk.BooleanVar(value=False) for n in teile.NAMEN}
-        self.teil_text, self.teil_schlange, self.teil_aktiv = {}, [], None
+        self.teil_text, self.teil_schlange, self.teil_aktiv, self.teil_anteil = {}, [], None, 0.0
         self.teil_abbruch, self.teil_thread = threading.Event(), None
         fr = self.settings.get("fraktur")
-        self.var_fraktur = tk.StringVar(value=fr if fr in dict(FRAKTUR_WAHL) else "auto")
+        self.var_fraktur = tk.StringVar(value=fr if fr in ("auto", "immer", "aus") else "auto")
         self.var_suffix = tk.StringVar(value=self.settings["suffix"])
         self.var_auto_save = tk.BooleanVar(value=bool(self.settings["auto_save"]))
         self.var_design = tk.StringVar(value="auto" if dark is None else "dunkel" if dark else "hell")
         self.var_sprache = tk.StringVar(value=self.settings["sprache"] if self.settings["sprache"] in sprache.SPRACHEN else "auto")
-        self.var_suffix.trace_add("write", lambda *a: self.update_help())
-        self.help_open = set()          # Einstellungen, deren Hilfetext aufgeklappt ist (bleibt beim Designwechsel)
         self.ring_stand, self.ring_ziel = {}, {}    # Fortschrittsring der laufenden Datei: gezeigt / gemeldet
         self.zuletzt_uebersprungen = 0  # beim letzten Hinzufügen übersprungene Dateien (s. add_paths)
-        self.kontrolle = None           # offene Kontrollansicht
+        self.fertig_text = ""           # Zusatz in der Statuszeile nach einem Lauf („fertig in 21 s“)
+        self.in_einstellungen, self._anzeige_job, self._dpi_job = False, None, None
 
-        self._style()
         self._build()
         ui.titlebar(self)
+        self.deiconify()
+        if self.settings["maximiert"]:
+            self.state("zoomed")
+        self.taskleiste = ui.Taskleiste(self)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(100, self.drain)
-        for seq, fn in (("<Control-o>", self.add_files), ("<Control-O>", self.add_folder),
-                        ("<Control-e>", self.export), ("<Control-Return>", self.start),
-                        ("<Control-k>", self.open_kontrolle), ("<Delete>", self.remove_selected),
-                        ("<Escape>", lambda: self.meldung.verberge())):
+        self.after(2000, self._folge_windows)
+        self.bind("<Configure>", self._fenster_bewegt, add="+")
+        for seq, fn in (("<Control-o>", self.add_files), ("<Control-O>", self.add_folder), ("<Control-e>", self.export), ("<Control-Return>", self.start),
+                        ("<Control-comma>", self.toggle_settings), ("<Escape>", self._zurueck), ("<Delete>", self._entf),
+                        ("<Control-k>", lambda: self._ansicht(self.vorschau.schalte_woerter)), ("<Control-t>", lambda: self._ansicht(self.vorschau.schalte_text)),
+                        ("<Control-plus>", lambda: self.vorschau.zoomen(1)), ("<Control-KP_Add>", lambda: self.vorschau.zoomen(1)),
+                        ("<Control-minus>", lambda: self.vorschau.zoomen(-1)), ("<Control-KP_Subtract>", lambda: self.vorschau.zoomen(-1)),
+                        ("<Control-Key-0>", lambda: self.vorschau.setze_zoom("breite"))):
             self.bind(seq, lambda e, fn=fn: fn())
-        if not windrop.enable(self, lambda files: self.msgs.put(("drop", files))):
-            self.ziehen, self.drop.title = False, T("Noch keine PDF-Dateien")
+        windrop.enable(self, lambda files: self.msgs.put(("drop", files)))
         problems = self.check_setup()
         if problems:
             messagebox.showerror(T("Installation unvollständig"), "\n".join(problems))
         elif self.settings["nachladen"]:           # vom Installer gewünscht oder beim letzten Beenden unterbrochen
             self.after(500, lambda: self.teile_laden(self.settings["nachladen"]))
 
-    # ------------------------------------------------------------------ Aussehen
-    def _style(self):
-        st = ttk.Style(self)
-        st.theme_use("clam")
-        st.configure("Mac.Treeview", background=ui.CARD, fieldbackground=ui.CARD, foreground=ui.TEXT,
-                     rowheight=ui.px(34), borderwidth=0, relief="flat", font=ui.font(10), indent=0)
-        st.map("Mac.Treeview", background=[("selected", ui.SELECT)], foreground=[("selected", ui.TEXT)])
-        st.layout("Mac.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
-        # Zeilen ohne Aufklapp-Pfeil und ohne gepunkteten Fokusrahmen
-        st.layout("Mac.Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
-            ("Treeitem.image", {"side": "left", "sticky": ""}),
-            ("Treeitem.text", {"side": "left", "sticky": ""})]})])
-        st.configure("Mac.Treeview.Item", padding=(ui.px(6), 0, 0, 0))
-        st.configure("Mac.Treeview.Heading", background=ui.CARD, foreground=ui.TEXT2, font=ui.font(9),
-                     relief="flat", borderwidth=0, lightcolor=ui.CARD, darkcolor=ui.CARD, bordercolor=ui.CARD,
-                     padding=(ui.px(6), ui.px(2), ui.px(6), ui.px(6)))
-        st.map("Mac.Treeview.Heading", background=[("active", ui.CARD), ("pressed", ui.CARD)],
-               relief=[("pressed", "flat")])
-        st.layout("Mac.Vertical.TScrollbar", [("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
-            ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
-        st.configure("Mac.Vertical.TScrollbar", troughcolor=ui.CARD, background=ui.THUMB, bordercolor=ui.CARD,
-                     lightcolor=ui.THUMB, darkcolor=ui.THUMB, gripcount=0, arrowsize=ui.px(7),
-                     width=ui.px(7), relief="flat")
-        st.map("Mac.Vertical.TScrollbar", background=[("pressed", ui.THUMB_PRESS), ("active", ui.THUMB_HOVER)])
+    # ------------------------------------------------------------------ Fenster
+    def _fenster_setzen(self):
+        """Größe und Lage vom letzten Mal, auf dem Bildschirm von damals und in dessen Skalierung"""
+        m = re.match(r"(\d+)x(\d+)(?:\+(-?\d+)\+(-?\d+))?", on_screen(self.settings.get("geometry")))
+        ort = (int(m[3]), int(m[4])) if m and m[3] else None
+        links, oben, rechts, unten = ui.arbeitsflaeche(*(ort or (0, 0)))
+        ui.init(self, ort or (0, 0))
+        f = ui.S / (self.settings["skala"] or ui.S)
+        w, h = (round(int(m[1]) * f), round(int(m[2]) * f)) if m else map(ui.px, self.GROESSE)
+        w, h = min(w, rechts - links), min(h, unten - oben - ui.px(40))
+        x, y = ort or ((links + rechts - w) // 2, (oben + unten - h - ui.px(40)) // 2)
+        self.geometry(f"{w}x{h}+{x}+{y}")
+        self.minsize(*map(ui.px, self.MINDESTENS))
+        self._normal = self.geometry()              # zuletzt, als das Fenster nicht maximiert war
+        self._punkte = w / ui.S, h / ui.S           # seine Größe, unabhängig vom Bildschirm
 
-    def _label(self, parent, text, size=10, weight="normal", color=None, display=False, **kw):
-        return tk.Label(parent, text=text, font=ui.font(size, weight, display), fg=color or ui.TEXT,
-                        bg=parent.cget("bg"), **kw)
+    def _fenster_bewegt(self, e):
+        if e.widget is self:
+            if ui.Menue.offen:
+                ui.Menue.offen.zu()
+            ui.abbrechen(self, self._dpi_job)
+            self._dpi_job = ui.nach(self, 200, self._bildschirm_pruefen)
+
+    def _bildschirm_pruefen(self):
+        """Liegt das Fenster jetzt auf einem anders skalierten Bildschirm, in dessen Größe neu aufbauen – erst, wenn die Maus es loslässt"""
+        self._dpi_job = None
+        if ctypes.windll.user32.GetAsyncKeyState(1) & 0x8000:
+            self._dpi_job = ui.nach(self, 150, self._bildschirm_pruefen)
+            return
+        if ui.skaliere(self):
+            self.minsize(*map(ui.px, self.MINDESTENS))
+            if self.state() == "normal":
+                self.geometry("x".join(str(ui.px(p)) for p in self._punkte))
+            self._umbauen(ui.IS_DARK)
+        elif self.state() == "normal":
+            self._normal, jetzt = self.geometry(), (self.winfo_width() / ui.S, self.winfo_height() / ui.S)
+            if max(abs(a - b) for a, b in zip(jetzt, self._punkte)) > 12:       # kleiner ist es nur der anders dicke Rand des neuen Bildschirms
+                self._punkte = jetzt
+
+    # ------------------------------------------------------------------ Aufbau
+    def _label(self, parent, text="", size=14, farbe=None, stark=False, **kw):
+        return tk.Label(parent, text=text, font=ui.font(size, stark), fg=farbe or ui.TEXT, bg=parent.cget("bg"), **kw)
 
     def _build(self):
-        P = ui.px
-        self.voll, self._tip_key, self._tip_text, self._zeilen_job = {}, None, "", None
-        self._platz = (10 ** 6, 10 ** 6)       # Platz für Name und Status einer Zeile in Pixeln (s. _fit_columns)
-        # Kopfzeile: Titel links, Aktionen rechts ----------------------------------------
-        self.head = head = tk.Frame(self, bg=ui.BG)
-        head.pack(fill="x", padx=P(24), pady=(P(16), P(14)))
-        actions = tk.Frame(head, bg=ui.BG)
-        actions.pack(side="right")              # zuerst einpacken: im schmalen Fenster weicht der Untertitel
-        titles = tk.Frame(head, bg=ui.BG)
-        titles.pack(side="left", fill="x", expand=True)
-        self._label(titles, "PDF-OCR", 18, "bold", display=True).pack(anchor="w")
-        self._label(titles, T("Macht PDFs durchsuchbar und kopierbar. Das Original bleibt unverändert."), 9, color=ui.TEXT2).pack(anchor="w")
-        # Einstellungen ein-/ausblenden: Zahnrad, grau hinterlegt, solange sie zu sehen sind
-        self.sett_btn = ui.Button(actions, "", self.toggle_settings, icon_name="gear")
-        self.sett_btn.pack(side="left", padx=(0, P(12)))
-        ui.Tip(self.sett_btn, lambda: T("Einstellungen ausblenden") if self.settings.get("settings_open", True)
-               else T("Einstellungen anzeigen"))
-        self.add_btn = ui.Button(actions, T("Hinzufügen"), self.show_add_menu, icon_name="plus")
-        self.add_btn.pack(side="left")
-        ui.Tip(self.add_btn, T("PDF-Dateien (Strg+O) oder einen ganzen Ordner (Strg+Umschalt+O) hinzufügen"))
-        self.export_btn = ui.Button(actions, T("Exportieren"), self.export, icon_name="share")
-        self.export_btn.pack(side="left", padx=(P(8), 0))
-        ui.Tip(self.export_btn, T("Ergebnisse an einem frei wählbaren Ort speichern (Strg+E)"))
-        self.start_btn = ui.Button(actions, T("Erkennen"), self.start, kind="primary", icon_name="play")
-        self.start_btn.pack(side="left", padx=(P(8), 0))
-        ui.Tip(self.start_btn, lambda: T("Erkennung abbrechen") if self.running
-               else T("Texterkennung starten (Strg+Eingabe)"))
-        self.add_menu = ui.menu(self)
-        self.add_menu.add_command(label=T("Dateien …"), accelerator=T("Strg+O"), command=self.add_files)
-        self.add_menu.add_command(label=T("Ordner …"), accelerator=T("Strg+Umschalt+O"), command=self.add_folder)
+        """Oben die Befehlsleiste, unten die Statuszeile, dazwischen eine von drei Seiten: Dateien und Dokument, die Einladung,
+        Dateien hinzuzufügen, oder die Einstellungen (zeige_seite)"""
+        self._leiste_bauen()
+        self._fuss_bauen()
+        self.mitte = tk.Frame(self, bg=ui.BG)
+        self.mitte.pack(fill="both", expand=True)
+        self._arbeitsplatz_bauen()
+        self._einladung_bauen()
+        self.sett = Einstellungen(self.mitte, self)
+        self.meldung = ui.Meldung(self.mitte, self.mitte, bg=ui.BG)      # „… steht schon in der Liste · Trotzdem hinzufügen“
+        self.update_buttons()
 
-        # Fußzeile (vor dem Inhalt einpacken, damit sie beim Verkleinern sichtbar bleibt) ----
+    def _leiste_bauen(self):
+        P = ui.px
+        self.kopf = tk.Frame(self, bg=ui.BG)
+        self.kopf.pack(fill="x")
+        self.leiste = tk.Frame(self.kopf, bg=ui.BG)
+        links, rechts = tk.Frame(self.leiste, bg=ui.BG), tk.Frame(self.leiste, bg=ui.BG)
+        rechts.pack(side="right")
+        links.pack(side="left")
+
+        def knopf(wo, text, befehl, tip, abstand=2, **kw):
+            b = ui.Button(wo, text, befehl, **{"kind": "flach", **kw})
+            b.pack(side="left", padx=P(abstand))
+            ui.Tip(b, tip)
+            return b
+        self.add_btn = knopf(links, T("Hinzufügen"), self.show_add_menu, T("PDF-Dateien oder einen ganzen Ordner hinzufügen"), icon_name="plus", pfeil=True)
+        self.start_btn = knopf(links, T("Erkennen"), self.start, lambda: T("Erkennung abbrechen") if self.running else T("Texterkennung starten (Strg+Eingabe)"),
+                               kind="akzent", icon_name="play", abstand=6, mindest=128)
+        self.export_btn = knopf(links, T("Exportieren"), self.export, T("Ergebnisse an einem frei wählbaren Ort speichern (Strg+E)"), icon_name="export")
+        self.remove_btn = knopf(links, T("Entfernen"), self.remove_selected, T("Gewählte Dateien aus der Liste nehmen (Entf). Die Dateien selbst bleiben, wo sie sind."),
+                                icon_name="delete")
+        self.genau_feld = ui.Auswahl(rechts, genau_wahl(self), self.var_genau, command=self.genau_gewaehlt, vorsatz=T("Genauigkeit") + ": ", kind="flach")
+        self.genau_feld.pack(side="left", padx=P(2))
+        self.sett_btn = knopf(rechts, T("Einstellungen"), self.toggle_settings, T("Einstellungen (Strg+Komma)"), icon_name="gear")
+        self.sett_kopf = tk.Frame(self.kopf, bg=ui.BG)
+        b = ui.Button(self.sett_kopf, "", self.toggle_settings, kind="flach", icon_name="back")
+        b.pack(side="left")
+        ui.Tip(b, T("Zurück (Esc)"))
+        self._label(self.sett_kopf, T("Einstellungen"), stark=True).pack(side="left", padx=P(8))
+        ui.separator(self).pack(fill="x")
+
+    def _fuss_bauen(self):
+        P = ui.px
         self.foot = foot = tk.Frame(self, bg=ui.BG)
-        foot.pack(side="bottom", fill="x", padx=P(24), pady=(P(12), P(16)))
+        foot.pack(side="bottom", fill="x")
+        ui.separator(foot).pack(fill="x")
+        zeile = tk.Frame(foot, bg=ui.BG)
+        zeile.pack(fill="x", padx=(P(14), P(6)), pady=P(3))
+        self.log_btn = ui.Button(zeile, T("Details"), self.toggle_log, kind="flach", size=12, hoehe=26)
+        self.log_btn.pack(side="right")                         # zuerst einpacken, damit ein langer Status ihn nicht verdrängt
+        ui.Tip(self.log_btn, T("Protokoll und was gerade in Arbeit ist"))
+        self.lade_btn = ui.Button(zeile, "", lambda: self.zeige_einstellung("erkennung"), kind="flach", size=12, hoehe=26)      # nur, solange ein Teil lädt
+        ui.Tip(self.lade_btn, T("Zu den Einstellungen, dort lässt es sich abbrechen"))
+        self.progress = ui.Progress(zeile)
+        self.progress.pack(side="right", padx=P(12))
+        self.progress.show(False)                               # nur während der Erkennung zu sehen
+        self.status = self._label(zeile, size=12, farbe=ui.TEXT2, anchor="w")
+        self.status.pack(side="left", fill="x", expand=True)
         # Details: links, was die Seiten gerade tun – darüber „Grafikkarte liest“, solange sie rechnet –, rechts das Protokoll
-        self.logcard = ui.Card(foot, pad=12)
-        unten = self.logcard.body
-        links = tk.Frame(unten, bg=ui.CARD)
-        links.pack(side="left", fill="y")
-        kopf = tk.Frame(links, bg=ui.CARD)
+        self.details = tk.Frame(self, bg=ui.BG, height=P(DETAILS_HOEHE))
+        self.details.pack_propagate(False)
+        ui.separator(self.details).pack(fill="x")
+        links = tk.Frame(self.details, bg=ui.BG, width=P(420))
+        links.pack_propagate(False)
+        links.pack(side="left", fill="y", padx=P(14), pady=P(8))
+        kopf = tk.Frame(links, bg=ui.BG)
         kopf.pack(fill="x", pady=(0, P(4)))
-        self._label(kopf, T("Gerade in Arbeit"), 8, "bold", color=ui.TEXT2).pack(side="left")
-        self.gpu_lbl = self._label(kopf, T("Grafikkarte liest"), 8, "bold", color=ui.ACCENT)     # nur, solange sie rechnet
-        self.arbeit = Arbeitsliste(links, bg=ui.CARD, width=P(410))
+        self._label(kopf, T("Gerade in Arbeit"), 12, stark=True).pack(side="left")
+        self.gpu_lbl = self._label(kopf, T("Grafikkarte liest"), 12, ui.ACCENT_TEXT)        # nur, solange sie rechnet
+        self.arbeit = Arbeitsliste(links, bg=ui.BG, width=P(410))
         self.arbeit.pack(fill="both", expand=True)
-        tk.Frame(unten, bg=ui.SEPARATOR, width=max(1, P(1))).pack(side="left", fill="y", padx=P(12))
-        rechts = tk.Frame(unten, bg=ui.CARD)
-        rechts.pack(side="left", fill="both", expand=True)
-        self._label(rechts, T("Protokoll"), 8, "bold", color=ui.TEXT2, anchor="w").pack(fill="x", pady=(0, P(4)))
-        self.log_scroll = ttk.Scrollbar(rechts, orient="vertical", style="Mac.Vertical.TScrollbar")
-        self.text = tk.Text(rechts, wrap="word", font=ui.font(9), relief="flat", spacing1=ui.px(1),
-                            bd=0, bg=ui.CARD, fg=ui.TEXT2, highlightthickness=0, height=1, insertbackground=ui.TEXT,
-                            selectbackground=ui.SELECT, selectforeground=ui.TEXT, inactiveselectbackground=ui.SELECT,
-                            state="disabled", yscrollcommand=self._log_scroll)
-        self.log_scroll.configure(command=self.text.yview)
+        ui.separator(self.details, senkrecht=True).pack(side="left", fill="y")
+        rechts = tk.Frame(self.details, bg=ui.BG)
+        rechts.pack(side="left", fill="both", expand=True, padx=(P(14), 0), pady=P(8))
+        self._label(rechts, T("Protokoll"), 12, stark=True, anchor="w").pack(fill="x", pady=(0, P(4)))
+        self.text = tk.Text(rechts, wrap="word", font=ui.font(12), relief="flat", spacing1=P(1), bd=0, bg=ui.BG, fg=ui.TEXT2, highlightthickness=0,
+                            width=1, height=1, insertbackground=ui.TEXT, selectbackground=ui.ACCENT, selectforeground=ui.ON_ACCENT, state="disabled")
+        leiste = ui.Leiste(rechts, self.text.yview)
+        self.text.configure(yscrollcommand=leiste.set)
+        leiste.pack(side="right", fill="y")
         self.text.pack(side="left", fill="both", expand=True)
-        self.text.tag_configure("kopf", foreground=ui.TEXT, font=ui.font(9, "bold"), spacing1=ui.px(6))
+        self.text.tag_configure("kopf", foreground=ui.TEXT, font=ui.font(12, stark=True), spacing1=P(6))
         self.text.tag_configure("leise", foreground=ui.TEXT3)
-        self.text.tag_configure("gut", foreground=ui.blend(ui.GREEN, ui.TEXT, 0.35))
-        self.text.tag_configure("hinweis", foreground=ui.blend(ui.ORANGE, ui.TEXT, 0.3))
+        self.text.tag_configure("gut", foreground=ui.GREEN)
+        self.text.tag_configure("hinweis", foreground=ui.ORANGE)
         self.text.tag_configure("fehler", foreground=ui.RED)
         self._details_zeichnen()
+        self._laden_zeigen()
         # schreibgeschützt, aber markier- und kopierbar (ein gesperrtes Textfeld bekommt sonst keinen Fokus)
         self.text.bind("<Button-1>", lambda e: self.text.focus_set(), add="+")
         self.text.bind("<Control-a>", lambda e: (self.text.tag_add("sel", "1.0", "end-1c"), "break")[1])
-        self.progress = ui.Progress(foot)
-        self.progress.pack(fill="x")
-        self.progress.show(False)                  # nur während der Erkennung zu sehen
-        line = tk.Frame(foot, bg=ui.BG)
-        line.pack(fill="x", pady=(P(8), 0))
-        self.log_btn = ui.Button(line, T("Details anzeigen"), self.toggle_log, kind="plain", size=9)
-        self.log_btn.pack(side="right")               # zuerst einpacken, damit langer Status ihn nicht verdrängt
-        self.status = self._label(line, T("Bereit"), 9, color=ui.TEXT2, anchor="w")
-        self.status.pack(side="left", fill="x", expand=True)
 
-        # Inhalt: Dateien (links) und Einstellungen (rechts) ------------------------------
-        body = tk.Frame(self, bg=ui.BG)
-        body.pack(fill="both", expand=True, padx=P(24))
-        body.grid_columnconfigure(0, weight=1)
-        body.grid_rowconfigure(0, weight=1)
-        files = tk.Frame(body, bg=ui.BG)
-        files.grid(row=0, column=0, sticky="nsew")
-        # Überschrift der Liste: Titel und Umfang links, Aktionen rechts (nur mit Dateien in der Liste)
-        self.files_top = top = tk.Frame(files, bg=ui.BG)
-        top.pack(fill="x", pady=(0, P(6)))
-        tk.Frame(top, width=1, height=P(30), bg=ui.BG).pack(side="left")     # gleich hoch, mit und ohne Aktionen
-        self.list_actions = la = tk.Frame(top, bg=ui.BG)
-        for attr, text, command, tip in (
-                ("clear_btn", T("Alle entfernen"), self.clear_list,
-                 T("Liste leeren. Die Dateien selbst bleiben, wo sie sind.")),
-                ("remove_btn", T("Entfernen"), self.remove_selected,
-                 T("Gewählte Dateien aus der Liste nehmen (Entf). Die Dateien selbst bleiben, wo sie sind.")),
-                (None, None, None, None),
-                ("kontrolle_btn", T("Kontrollansicht"), self.open_kontrolle,
-                 T("Erkannte Wörter auf den Seiten des Ergebnisses zeigen (Strg+K)")),
-                ("open_btn", T("Öffnen"), self.preview, T("Ergebnis im PDF-Programm öffnen (Doppelklick)"))):
-            if attr is None:                       # feiner Strich zwischen Aktionen für das Ergebnis und die Liste
-                tk.Frame(la, width=1, height=P(14), bg=ui.BORDER).pack(side="right", padx=P(8))
-                continue
-            b = ui.Button(la, text, command, kind="plain", size=9)
-            b.pack(side="right", padx=(P(4), 0))
-            ui.Tip(b, tip)
-            setattr(self, attr, b)
-        self.files_title = self._label(top, T("Dateien"), 11, "bold", display=True)
-        self.files_title.pack(side="left", padx=(P(2), 0))
-        self.count_lbl = self._label(top, "", 9, color=ui.TEXT2)
-        self.count_lbl.pack(side="left", padx=(P(8), 0), pady=(P(2), 0))
-        top.bind("<Configure>", lambda e: self._fit_files_top())
-        card = ui.Card(files, pad=10)
-        card.pack(fill="both", expand=True)
-        # Meldungen wie „… steht schon in der Liste · Trotzdem hinzufügen“ tauchen unten in der Liste auf
-        self.meldung = ui.Meldung(files, card)
-        content = card.body
-        self.drop = ui.DropZone(content, T("PDF-Dateien hierher ziehen" if self.ziehen else "Noch keine PDF-Dateien"),
-                                T("Einzelne Dateien oder ganze Ordner, auch mehrere auf einmal"),
-                                T("oder Dateien auswählen …"), self.add_files)
-        self.listbox = tk.Frame(content, bg=ui.CARD)
-        self.tree = ttk.Treeview(self.listbox, columns=("seiten", "status"), show="tree headings",
-                                 style="Mac.Treeview", selectmode="extended")
-        self.tree.heading("#0", text="  " + T("Name"), anchor="w")
-        self.tree.heading("seiten", text=T("Seiten"), anchor="e")
-        self.tree.heading("status", text=EINZUG + T("Status"), anchor="w")
-        self.tree.column("seiten", anchor="e")
-        self.tree.column("status", anchor="w")
-        for c in ("#0",) + self.tree["columns"]:
-            self.tree.column(c, stretch=False, minwidth=P(40))
-        self.tree.bind("<Configure>", self._fit_columns)
-        self.tree.tag_configure("failed", foreground=ui.RED)
-        self.tree.tag_configure("muted", foreground=ui.TEXT2)
-        self.scroll = ttk.Scrollbar(self.listbox, orient="vertical", command=self.tree.yview,
-                                    style="Mac.Vertical.TScrollbar")
-        self.tree.configure(yscrollcommand=self._autoscroll)
-        self.tree.pack(side="left", fill="both", expand=True)
-        self.tree.bind("<Double-1>", lambda e: self.preview())
-        self.tree.bind("<Button-3>", self.context_menu)
-        self.tree.bind("<<TreeviewSelect>>", lambda e: self.update_buttons())
-        # gekürzte Namen und Meldungen stehen ganz in einem Hinweis, sobald die Maus auf ihnen ruht
-        self.list_tip = ui.Tip(self.tree, lambda: self._tip_text, auto=False)
-        self.tree.bind("<Motion>", self._tree_motion, add="+")
-        self.tree.bind("<Leave>", lambda e: self._tip_aus(), add="+")
-        self.tree.bind("<ButtonPress>", lambda e: self.list_tip.hide(), add="+")
-        self.ctx = ui.menu(self)
+    def _arbeitsplatz_bauen(self):
+        """Links die Dateien, rechts das Dokument; der Rand dazwischen lässt sich ziehen"""
+        P = ui.px
+        self.arbeitsplatz = platz = tk.Frame(self.mitte, bg=ui.BG)
+        self.links = tk.Frame(platz, bg=ui.BG, width=P(self.settings["listenbreite"]))
+        self.links.pack_propagate(False)
+        self.links.pack(side="left", fill="y")
+        self.liste = ui.Liste(self.links, self._auswahl_geaendert)
+        self.liste.pack(fill="both", expand=True, pady=P(4))
+        griff = tk.Frame(platz, bg=ui.BG, cursor="sb_h_double_arrow")
+        ui.separator(griff, senkrecht=True).pack(side="left", fill="y", padx=(P(2), 0))
+        griff.pack(side="left", fill="y")
+        for w in (griff, *griff.winfo_children()):
+            w.bind("<B1-Motion>", self._rand_ziehen)
+        self.vorschau = Vorschau(platz, self.settings["ansicht"], self.preview)
+        self.vorschau.pack(side="left", fill="both", expand=True)
+        self.liste.c.bind("<Double-1>", lambda e: self.preview())
+        self.liste.c.bind("<ButtonRelease-3>", self.context_menu)       # wie in Windows beim Loslassen
 
-        # Einstellungen in drei Gruppen; das Zahnrad blendet sie aus, Hilfetexte stecken hinter „ⓘ“
-        self.sett = sett = tk.Frame(body, bg=ui.BG)
-        self.help_labels, self.help_infos, self.gruppen, self.teil_lbl, self.zeilen = {}, {}, [], {}, {}
-        g = self._gruppe(sett, T("Erkennung"))
-        stufen = [("schnell", T("Schnell")), ("normal", T("Normal"))]
-        text = GENAU_HILFE
-        if self.folien_ok or "folien" in self.fehlt:
-            stufen.append(("maximal", T("Maximal")))
-        else:                               # nur im Entwicklungsordner ohne Umgebung "paddle"
-            text = GENAU_HILFE[:2] + (T("Maximal ist nicht eingerichtet: {grund}", grund=self.folien_why),)
-        self._zeile(g, "genau", T("Genauigkeit"), hilfe(text), lambda p: ui.Segmented(p, stufen, self.var_genau, pad=16, command=self._genau_gewaehlt),
-                    darunter=self._teil_text("folien") if "folien" in self.fehlt else None)
-        # Formeln und Handschrift gibt es nur bei „Maximal“; fehlt der Teil, lädt ihn sein Schalter
-        for name, var, da, text in (("formeln", self.var_formeln, self.formeln_ok, FORMELN_HILFE), ("vl", self.var_vl, self.vl_ok, VL_HILFE)):
-            if da:
-                self._zeile(g, name, T(teile.NAMEN[name]), hilfe(text), lambda p, v=var: ui.Toggle(p, v))
-            elif name in self.fehlt:
-                self._zeile(g, name, T(teile.NAMEN[name]), hilfe(text + ((VL_BRAUCHT,) if name == "vl" else ())), darunter=self._teil_text(name),
-                            control=lambda p, n=name: ui.Toggle(p, self.var_teil[n], command=lambda: self._teil_geschaltet(n)))
-        if engine.FRAKTUR_LANG:             # nur mit Fraktur-Modell in tessdata
-            self._zeile(g, "fraktur", T("Frakturschrift"), hilfe(FRAKTUR_HILFE), lambda p: ui.Segmented(
-                p, [(k, T(name)) for k, name in FRAKTUR_WAHL], self.var_fraktur, pad=22))
+        platz.bind("<Configure>", lambda e: self._listenbreite())
+
+    def _rand_ziehen(self, e):
+        self.settings["listenbreite"] = round((e.x_root - self.arbeitsplatz.winfo_rootx()) / ui.S)
+        self._listenbreite()
+
+    def _listenbreite(self):
+        """Gewählte Breite der Liste, höchstens so viel, dass dem Dokument genug Platz bleibt"""
+        mindestens, hoechstens = self.LISTE
+        self.settings["listenbreite"] = max(mindestens, min(hoechstens, self.settings["listenbreite"]))
+        self.links.configure(width=ui.px(max(mindestens, min(self.settings["listenbreite"], self.arbeitsplatz.winfo_width() / ui.S - 580))))
+
+    def _einladung_bauen(self):
+        """Ohne Dateien: wohin man sie zieht und zwei Knöpfe zum Auswählen"""
+        P = ui.px
+        self.einladung = tk.Frame(self.mitte, bg=ui.BG)
+        mitte = tk.Frame(self.einladung, bg=ui.BG)
+        mitte.place(relx=0.5, rely=0.46, anchor="center")
+        tk.Label(mitte, image=ui.icon("doc", P(56), ui.TEXT3), bg=ui.BG).pack()
+        tk.Label(mitte, text=T("PDF-Dateien hierher ziehen"), font=ui.font(20, titel=True), fg=ui.TEXT, bg=ui.BG).pack(pady=(P(16), P(4)))
+        self._label(mitte, T("PDF-OCR macht sie durchsuchbar. Das Original bleibt unverändert."), farbe=ui.TEXT2).pack()
+        knoepfe = tk.Frame(mitte, bg=ui.BG)
+        knoepfe.pack(pady=(P(24), 0))
+        ui.Button(knoepfe, T("Dateien auswählen"), self.add_files, kind="akzent").pack(side="left", padx=P(4))
+        ui.Button(knoepfe, T("Ordner auswählen"), self.add_folder).pack(side="left", padx=P(4))
+
+    def zeige_seite(self):
+        """Die passende Seite in die Mitte holen"""
+        seite = self.sett if self.in_einstellungen else self.arbeitsplatz if self.items else self.einladung
+        for s in (self.sett, self.arbeitsplatz, self.einladung):
+            if s is not seite and s.winfo_manager():
+                s.pack_forget()
+        if not seite.winfo_manager():
+            seite.pack(fill="both", expand=True)
+        kopf, weg = (self.sett_kopf, self.leiste) if self.in_einstellungen else (self.leiste, self.sett_kopf)
+        weg.pack_forget()
+        if not kopf.winfo_manager():
+            kopf.pack(fill="x", padx=ui.px(8), pady=ui.px(8))
+
+    def toggle_settings(self):
+        """Einstellungen öffnen bzw. zurück zu den Dateien"""
+        self.in_einstellungen = not self.in_einstellungen
+        self.meldung.verberge()
+        self.zeige_seite()
+        if not self.in_einstellungen:
+            self.store_settings()
+
+    def zeige_einstellung(self, rubrik):
+        if not self.in_einstellungen:
+            self.toggle_settings()
+        self.sett.zeige(rubrik)
+
+    def _zurueck(self):
+        if self.in_einstellungen:
+            self.toggle_settings()
         else:
-            self._zeile(g, "fraktur", T("Frakturschrift"), T("Kein Fraktur-Modell in tessdata."),
-                        lambda p: self._label(p, T("nicht verfügbar"), 9, color=ui.TEXT3), color=ui.TEXT3)
-        self._zeile(g, "rotate", T("Seiten geradestellen"), hilfe(ROTATE_HILFE), lambda p: ui.Toggle(p, self.var_rotate))
-        g = self._gruppe(sett, T("Speichern"))
-        self._zeile(g, "auto_save", T("Neben dem Original speichern"), hilfe(AUTO_SAVE_HILFE), lambda p: ui.Toggle(p, self.var_auto_save))
-        self._zeile(g, "suffix", T("Namenszusatz"), hilfe(SUFFIX_HILFE), self._zusatz_feld, darunter=self._beispiel)
-        self._zeile(g, "open", T("Ordner nach Export öffnen"), hilfe(OPEN_HILFE), lambda p: ui.Toggle(p, self.var_open))
-        g = self._gruppe(sett, T("Darstellung"))
-        self._zeile(g, "design", T("Design"), hilfe(DESIGN_HILFE), lambda p: ui.Segmented(
-            p, [("auto", T("Auto")), ("hell", T("Hell")), ("dunkel", T("Dunkel"))], self.var_design, pad=22, command=self.set_design))
-        self._zeile(g, "sprache", T("Sprache"), hilfe(SPRACHE_HILFE), lambda p: ui.Segmented(
-            p, [("auto", T("Auto")), ("de", "Deutsch"), ("en", "English")], self.var_sprache, pad=22, command=self.set_sprache))
-        self._zusatz_zeigen()
-        self._fit_gruppen()
-        self.update_help()
-        self.update_buttons()
-        self._show_settings()
+            self.meldung.verberge()
 
-    def _gruppe(self, parent, titel):
-        """Gruppe von Einstellungen: kleine Überschrift, darunter eine Karte für die Zeilen (_zeile). Die erste
-        Überschrift ist so hoch wie die der Dateiliste, damit beide Karten auf einer Höhe beginnen."""
-        P = ui.px
-        kopf = tk.Frame(parent, bg=ui.BG)
-        kopf.pack(fill="x", pady=(P(14) if self.gruppen else 0, P(6)))
-        tk.Frame(kopf, width=1, height=P(30) if not self.gruppen else P(16), bg=ui.BG).pack(side="left")
-        self._label(kopf, titel, 9, "bold", color=ui.TEXT2).pack(side="left", padx=(P(2), 0))
-        card = ui.Card(parent, pad=14, pady=4, fit=True)          # die Zeilen bringen ihre Höhe selbst mit
-        card.pack(fill="x")
-        card.zeilen = 0
-        self.gruppen.append(card)
-        return card
+    def _entf(self):
+        """Entf nimmt die gewählten Dateien aus der Liste – nicht, wenn gerade ein Text bearbeitet wird"""
+        if not self.in_einstellungen and not isinstance(self.focus_get(), (tk.Entry, tk.Text)):
+            self.remove_selected()
 
-    def _zeile(self, card, key, text, hilfe, control, color=None, darunter=None):
-        """Eine Einstellung in der Gruppe card: Beschriftung mit „ⓘ“ links, Bedienelement (control(parent))
-        rechts; feine Linien trennen die Zeilen. darunter(parent) liefert ein Widget, das unter der Zeile steht."""
-        P = ui.px
-        body = card.body
-        if card.zeilen:
-            ui.separator(body).pack(fill="x")
-        card.zeilen += 1
-        row = tk.Frame(body, bg=ui.CARD)
-        row.pack(fill="x")
-        tk.Frame(row, width=1, height=P(40), bg=ui.CARD).pack(side="left")      # Mindesthöhe jeder Zeile
-        bedienung, name = control(row), self._label(row, text, 10, color=color)
-        bedienung.pack(side="right", padx=(P(14), 0))                           # Abstand zu „ⓘ“
-        name.pack(side="left")
-        self.zeilen[key] = bedienung, name
-        anchor = row
-        if darunter:
-            anchor = darunter(body)
-            anchor.pack(anchor="w", pady=(0, P(8)), after=row)
-        self._info(key, card, row, hilfe, after=anchor)
+    def _ansicht(self, befehl):
+        if not self.in_einstellungen and self.vorschau.ergebnis:
+            befehl()
 
     # ------------------------------------------------------------------ Fehlende Teile laden
     def _teile_pruefen(self):
@@ -634,54 +573,27 @@ class App(tk.Tk):
         da = {"folien": self.folien_ok, "formeln": self.formeln_ok, "vl": self.vl_ok}
         self.fehlt = [n for n in teile.NAMEN if not da[n] and teile.ladbar(n) and (n != "vl" or folienmodus.nvidia_da())]
 
-    def _teil_text(self, name):
-        """Zeile unter der Einstellung für einen fehlenden Teil (für _zeile): was Einschalten bewirkt oder wie weit das Laden ist"""
-        def text(parent):
-            self.teil_lbl[name] = self._label(parent, justify="left", wraplength=ui.px(272), size=9, **self._teil_stand(name))
-            return self.teil_lbl[name]
-        return text
-
-    def _teil_stand(self, name):
+    def teil_stand(self, name):
+        """Zeile unter der Einstellung für einen fehlenden Teil: was Einschalten bewirkt oder wie weit das Laden ist"""
         if name in self.teil_schlange:
             stand = self.teil_text.get(name, T("wartet …"))
-            return {"text": T("PaddleOCR {stand}", stand=stand) if name == "folien" else stand, "color": ui.TEXT2}
+            return T("PaddleOCR {stand}", stand=stand) if name == "folien" else stand
         rest, alles = teile.fehlend(name), teile.groesse(name)
         neu, weiter = ((T("„Maximal“ lädt zuerst PaddleOCR ({menge})"), T("„Maximal“ lädt PaddleOCR weiter (noch {menge})")) if name == "folien"
                        else (T("fehlt noch, Einschalten lädt {menge}"), T("fehlt noch, Einschalten lädt weiter (noch {menge})")))
         text = T(neu, menge=teile.menge(alles)) if rest >= alles else T(weiter, menge=teile.menge(rest))
-        if name in self.teil_text:                          # der Grund, warum es nicht ging
-            return {"text": f"{self.teil_text[name]}\n{text}", "color": ui.TEXT2}
-        return {"text": text, "color": ui.TEXT3}
+        return f"{self.teil_text[name]}\n{text}" if name in self.teil_text else text       # davor der Grund, warum es nicht ging
 
-    def _teil_schreiben(self, name):
-        lbl = self.teil_lbl.get(name)
-        if lbl is not None and lbl.winfo_exists():
-            hoehe = lbl.winfo_reqheight()
-            stand = self._teil_stand(name)
-            lbl.config(text=stand["text"], fg=stand["color"])
-            if lbl.winfo_reqheight() != hoehe:              # eine Zeile mehr oder weniger
-                self._fit_gruppen()
-                self._fit_minsize()
-
-    def _genau_gewaehlt(self):
+    def genau_gewaehlt(self):
         """„Maximal“ lädt PaddleOCR, falls es noch fehlt; eine andere Wahl bricht das Laden ab"""
         if "folien" in self.fehlt:
             if self.var_genau.get() == "maximal":
                 self.teile_laden(["folien"])
             else:
                 self.teile_abbrechen("folien")
-        self._zusatz_zeigen()
+        self.sett.zusatz_zeigen()
 
-    def _zusatz_zeigen(self):
-        """Formeln und Handschrift sind grau, solange die Genauigkeit nicht „Maximal“ ist (fehlende Teile lassen sich trotzdem einschalten)"""
-        for name in ("formeln", "vl"):
-            if name in self.zeilen and name not in self.fehlt:
-                schalter, lbl = self.zeilen[name]
-                an = self.var_genau.get() == "maximal"
-                schalter.sperre(not an)
-                lbl.config(fg=ui.TEXT if an else ui.TEXT3)
-
-    def _teil_geschaltet(self, name):
+    def teil_geschaltet(self, name):
         if self.var_teil[name].get():
             self.teile_laden([name])
         else:
@@ -722,7 +634,7 @@ class App(tk.Tk):
             art = re.sub(r"[\d.,]+", "", text)              # Zahlen höchstens fünfmal je Sekunde, neue Schritte sofort
             if art != zuletzt[1] or time.monotonic() - zuletzt[0] > 0.2:
                 zuletzt[:] = time.monotonic(), art
-                self.msgs.put(("teil", name, text))
+                self.msgs.put(("teil", name, text, anteil))
 
         def arbeit():
             try:
@@ -736,8 +648,9 @@ class App(tk.Tk):
                 self.log(traceback.format_exc())
                 grund = T("Unerwarteter Fehler: {fehler}", fehler=e)
             self.msgs.put(("teil_ende", name, grund))
-        self.teil_thread = threading.Thread(target=arbeit, daemon=True)
+        self.teil_thread, self.teil_anteil = threading.Thread(target=arbeit, daemon=True), 0.0
         self.teil_thread.start()
+        self._laden_zeigen()
 
     def _teil_fertig(self, name, grund):
         """Ein Teil ist da (grund ""), ging nicht (grund) oder wurde abgebrochen (None)"""
@@ -754,153 +667,18 @@ class App(tk.Tk):
                 self.teil_text[name] = grund
                 for n in warten:
                     self._teil_schreiben(n)
+                if not self.in_einstellungen:               # dort steht der Grund schon
+                    self.meldung.zeige(T("{teil} ließ sich nicht laden: {grund}", teil=T(LADE_NAMEN[name]), grund=grund), dauer=None,
+                                       aktionen=[(T("Einstellungen"), lambda: self.zeige_einstellung("erkennung"))])
             else:                                           # da: Aus dem Schalter zum Laden wird der richtige
                 self._teile_pruefen()
                 if name != "folien":                        # (bei „folien“ steht die Wahl schon auf „Maximal“)
                     {"formeln": self.var_formeln, "vl": self.var_vl}[name].set(True)
                 self.store_settings()
+                self.meldung.zeige(T("{teil} ist geladen und wird ab jetzt benutzt.", teil=T(LADE_NAMEN[name])))
                 ui.ueberblenden(self, lambda: self._umbauen(ui.IS_DARK))
         self._teil_naechster()
-
-    def _zusatz_feld(self, parent):
-        f = tk.Frame(parent, bg=ui.CARD)
-        tk.Entry(f, textvariable=self.var_suffix, width=7, font=ui.font(10), relief="flat", bd=0,
-                 bg=ui.FIELD, fg=ui.TEXT, highlightthickness=1, highlightbackground=ui.BORDER,
-                 highlightcolor=ui.ACCENT, insertbackground=ui.TEXT, selectbackground=ui.ACCENT,
-                 selectforeground="#ffffff").pack(side="left", ipady=ui.px(3))
-        self._label(f, ".pdf", 10, color=ui.TEXT2).pack(side="left", padx=(ui.px(3), 0))
-        return f
-
-    def _beispiel(self, parent):
-        self.example_lbl = self._label(parent, "", 9, color=ui.TEXT3)
-        return self.example_lbl
-
-    def _info(self, key, card, row, text, after):
-        """„ⓘ“ hinter der Beschriftung in row: Überfahren zeigt den Hilfetext, Klick klappt ihn unter `after` auf
-        bzw. wieder zu. Der Zustand bleibt beim Designwechsel erhalten (self.help_open)."""
-        P = ui.px
-        lbl = self._label(card.body, text, 9, color=ui.TEXT2, justify="left", wraplength=P(250))
-
-        def show(on):
-            if on:
-                lbl.pack(anchor="w", fill="x", pady=(0, P(10)), after=after)
-            else:
-                lbl.pack_forget()
-
-        def toggle():
-            self.help_open ^= {key}
-            show(key in self.help_open)
-            card.fit()
-            self._fit_minsize()
-        info = ui.Info(row, text, command=toggle)
-        info.pack(side="left", padx=(P(5), 0))
-        self.help_labels[key] = lbl
-        self.help_infos[key] = info
-        show(key in self.help_open)
-
-    def _fit_gruppen(self):
-        """Alle Gruppen so breit wie die breiteste Zeile (mindestens 300 Punkte), Hilfetexte so breit wie die
-        Zeilen; die Höhe jeder Karte nach ihrem Inhalt."""
-        self.update_idletasks()
-        innen = max([ui.px(272)] + [g.body.winfo_reqwidth() for g in self.gruppen])
-        for lbl in self.help_labels.values():
-            lbl.config(wraplength=innen)
-        for g in self.gruppen:
-            g.configure(width=innen + 2 * g.pad)
-            g.fit()
-
-    def toggle_settings(self):
-        """Einstellungen ein- bzw. ausblenden (ausgeblendet nutzt die Dateiliste die ganze Breite); gespeichert."""
-        self.settings["settings_open"] = not self.settings.get("settings_open", True)
-        self._show_settings()
-        self.store_settings()
-
-    def _show_settings(self):
-        if self.settings.get("settings_open", True):
-            self.sett.grid(row=0, column=1, sticky="n", padx=(ui.px(16), 0))
-            self.sett_btn.config(kind="secondary")
-        else:
-            self.sett.grid_remove()
-            self.sett_btn.config(kind="plain")              # ausgeblendet: nur das Symbol, blau
-        self._fit_minsize()
-
-    def _fit_minsize(self):
-        """Mindestgröße so wählen, dass die Einstellungen (und ggf. die Details) nie abgeschnitten werden."""
-        self.update_idletasks()
-        P = ui.px
-        inner = max(self.sett.winfo_reqheight() if self.settings.get("settings_open", True) else 0, P(260))
-        need = self.head.winfo_reqheight() + P(30) + inner + self.foot.winfo_reqheight() + P(28)
-        title = max(0, self.winfo_rooty() - self.winfo_y())             # Höhe der Titelleiste
-        need = min(need, self.winfo_screenheight() - P(56) - title)    # nie größer als der Bildschirm
-        self.minsize(P(880), need)
-        return need
-
-    def _fit_files_top(self):
-        """Ist die Überschrift der Liste zu schmal für Titel, Umfang und Aktionen, entfällt der Umfang."""
-        P = ui.px
-        actions = self.list_actions.winfo_reqwidth() if self.list_actions.winfo_manager() else 0
-        need = self.files_title.winfo_reqwidth() + self.count_lbl.winfo_reqwidth() + actions + P(20)
-        if need > self.files_top.winfo_width() > 1:
-            self.count_lbl.pack_forget()
-        elif not self.count_lbl.winfo_manager():
-            self.count_lbl.pack(side="left", padx=(P(8), 0), pady=(P(2), 0), after=self.files_title)
-
-    def _fit_columns(self, event=None):
-        """Spalten an die Breite anpassen: Seiten fest, der Rest teilt sich in Name und Status. Was danach nicht
-        ganz in seine Spalte passt, wird mit „…“ gekürzt (der ganze Text erscheint als Hinweis)."""
-        P = ui.px
-        rest = max(self.tree.winfo_width() - P(64) - P(2), P(240))
-        name = int(rest * 0.48)
-        for c, w in (("#0", name), ("seiten", P(64)), ("status", rest - name)):
-            self.tree.column(c, width=w)
-        platz = (name - P(36), rest - name - P(20))
-        if platz != self._platz:
-            self._platz = platz
-            if self._zeilen_job:
-                self.after_cancel(self._zeilen_job)
-            self._zeilen_job = self.after(50, self._alle_zeilen)
-
-    def _alle_zeilen(self):
-        self._zeilen_job = None
-        for iid in self.items:
-            if self.tree.exists(iid):
-                self._zeile_texte(iid)
-
-    def _log_scroll(self, first, last):
-        """Bildlaufleiste der Details erst, wenn sie länger als ihr Feld sind. Sie bleibt dann bis zum nächsten
-        Aufklappen (toggle_log): verschwände sie gleich wieder, bräche der Text anders um, und sie könnte im
-        Wechsel auf- und zugehen."""
-        if ((float(first) > 0.0 or float(last) < 1.0) and self.logcard.winfo_ismapped()
-                and not self.log_scroll.winfo_manager()):
-            self.log_scroll.pack(side="right", fill="y", before=self.text)
-        self.log_scroll.set(first, last)
-
-    def _autoscroll(self, first, last):
-        """Bildlaufleiste nur zeigen, wenn die Liste länger als das Fenster ist (wie unter macOS)."""
-        if float(first) <= 0.0 and float(last) >= 1.0:
-            self.scroll.pack_forget()
-        elif not self.scroll.winfo_ismapped():
-            self.scroll.pack(side="right", fill="y", before=self.tree)
-        self.scroll.set(first, last)
-
-    def _tree_motion(self, e):
-        """Ruht die Maus auf einem gekürzten Namen oder Status, zeigt ein Hinweis den ganzen Text."""
-        key = (self.tree.identify_row(e.y), self.tree.identify_column(e.x))
-        if key == self._tip_key:
-            return
-        self._tip_aus()
-        self._tip_key = key
-        voll = self.voll.get(key[0], ("", ""))
-        self._tip_text = {"#0": voll[0], "#2": voll[1]}.get(key[1], "")
-        if self._tip_text:
-            self.list_tip.schedule(at=(e.x_root, e.y_root))
-
-    def _tip_aus(self):
-        self._tip_key = None
-        self.list_tip.hide()
-
-    def update_help(self):
-        self.example_lbl.config(text=T("z. B. Vertrag{zusatz}.pdf", zusatz=self.var_suffix.get()))
+        self._laden_zeigen()
 
     @staticmethod
     def check_setup():
@@ -917,10 +695,9 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------------ Dateiliste
     def show_add_menu(self):
-        if self.running:
-            return
-        b = self.add_btn
-        self.add_menu.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height() + ui.px(4))
+        if not self.running and not ui.Menue.gerade_zu(self.add_btn):
+            ui.Menue(self.add_btn, [dict(text=T("Dateien …"), symbol="doc", kuerzel=T("Strg+O"), befehl=self.add_files),
+                                    dict(text=T("Ordner …"), symbol="folder", kuerzel=T("Strg+Umschalt+O"), befehl=self.add_folder)]).unter(self.add_btn)
 
     def add_paths(self, paths, base=None, _uebersprungen=None):
         """PDF-Dateien und ganze Ordner (mit Unterordnern) in die Liste aufnehmen; gibt die Zahl der neuen Zeilen
@@ -949,8 +726,13 @@ class App(tk.Tk):
                 known.add(str(p).lower())
                 added += 1
         if oben:
+            if added:
+                self._zaehle_seiten()
+                self.after(50, self.arbeiter.starte)           # schon einmal starten, dann geht es nach dem Klick sofort los
             if added and not self.running:
                 self.reset_progress()
+            if added and self.in_einstellungen:
+                self.toggle_settings()
             self.update_buttons()
             self.zuletzt_uebersprungen = len(uebersprungen)
             if uebersprungen:
@@ -962,11 +744,27 @@ class App(tk.Tk):
         rel = p.relative_to(base) if base else Path(p.name)
         self.counter += 1
         iid = f"f{self.counter}"
-        self.items[iid] = dict(src=p, rel=rel, pages=count_pages(p), status=WAITING, result=None, words=0,
+        self.ungezaehlt.append(iid)
+        self.items[iid] = dict(src=p, rel=rel, pages=None, status=WAITING, result=None, words=0,
                                secs=0, exported=False, saved=None, save_failed=False, error="", detail="")
-        self.tree.insert("", "end", iid=iid)
         self.set_item(iid)
+        if not self.liste.auswahl():
+            self.liste.waehle([iid])
+            self.liste.c.focus_set()                            # gleich mit den Pfeiltasten bedienbar
         return iid
+
+    def _zaehle_seiten(self, ms=150):
+        """Seiten der neuen Dateien zählen, höchstens ms am Stück: Bei einem Ordner voller großer PDFs steht die Liste sofort da, und die
+        Zahlen füllen sich"""
+        ende = time.perf_counter() + ms / 1000
+        while self.ungezaehlt and time.perf_counter() < ende:
+            iid = self.ungezaehlt.pop(0)
+            if iid in self.items:
+                self.set_item(iid, pages=count_pages(self.items[iid]["src"]))
+        if not self.running:
+            self._umfang_zeigen()
+        if self.ungezaehlt:
+            ui.nach(self, 1, lambda: self._zaehle_seiten(30))
 
     def _melde_uebersprungen(self, liste):
         """Meldung unten in der Liste: was übersprungen wurde und warum, mit „Trotzdem hinzufügen“."""
@@ -991,15 +789,16 @@ class App(tk.Tk):
             return
         neu = [self._neue_zeile(p, base) for p, base, _ in liste if p.is_file()]
         if neu:
+            self._zaehle_seiten()
             self.reset_progress()
-            self.tree.selection_set(neu)
-            self.tree.see(neu[-1])
+            self.liste.waehle(neu)
+            self.liste.zeige(neu[-1])
         self.update_buttons()
 
     def reset_progress(self):
         self.progress.set(0)
         self.progress.show(False)
-        self.status.config(text=T("Bereit"))
+        self.fertig_text = ""
 
     def on_drop(self, paths):
         if self.running:
@@ -1030,11 +829,15 @@ class App(tk.Tk):
     def remove_selected(self):
         if self.running:
             return
-        for iid in self.tree.selection():
-            self.tree.delete(iid)
-            self.items.pop(iid, None)
-            self.voll.pop(iid, None)
-            self.close_kontrolle(iid)
+        weg = self.liste.auswahl()
+        if weg:
+            rest = [i for i in self.liste.reihe if i not in weg]
+            naechste = next((i for i in rest if self.liste.reihe.index(i) > self.liste.reihe.index(weg[0])), rest[-1] if rest else None)
+            for iid in weg:
+                self.items.pop(iid, None)
+            self.liste.entferne(*weg)
+            if naechste:                                        # die nächste Datei wählen, damit man weiter Entf drücken kann
+                self.liste.waehle([naechste])
         self.update_buttons()
 
     def clear_list(self):
@@ -1044,10 +847,8 @@ class App(tk.Tk):
         if unexported and not messagebox.askyesno(T("Alle entfernen?"), unexported_text(len(unexported))
                                                   + " " + T("Trotzdem entfernen?")):
             return
-        self.tree.delete(*self.tree.get_children())
         self.items.clear()
-        self.voll.clear()
-        self.close_kontrolle()
+        self.liste.entferne(*self.liste.reihe)
         self.reset_progress()
         self.update_buttons()
 
@@ -1057,21 +858,21 @@ class App(tk.Tk):
             return
         it.update(fields)
         status = it["status"]
-        tags = ("failed",) if status == FAILED else ("muted",) if status in (WAITING, CANCELLED) else ()
+        self.liste.setze(iid, titel=str(it["rel"]), text=self.status_text(it), farbe=ui.RED if status == FAILED else None)
         if status == RUNNING:
-            self.tree.item(iid, tags=tags)
             self._ring(iid, it.get("frac", 0.0))
         else:
             ui.stoppe(self, ("ring", iid))
             self.ring_stand.pop(iid, None)
             self.ring_ziel.pop(iid, None)
-            self.tree.item(iid, image=ui.icon(STATUS_ICON[status], ui.px(16)), tags=tags)
-        self._zeile_texte(iid)
+            self.liste.setze(iid, symbol=ui.icon(STATUS_ICON[status], ui.px(18)))
+        if "status" in fields and iid == self.vorschau.schluessel:          # aus dem Original wird das Ergebnis (oder umgekehrt)
+            self._anzeigen()
 
     def _ring(self, iid, ziel):
         """Fortschrittsring der laufenden Datei: läuft dem gemeldeten Anteil weich nach (RING_MS), nie rückwärts."""
         stand = self.ring_stand.get(iid)
-        if stand is None or ziel <= stand or not self.tree.winfo_ismapped():
+        if stand is None or ziel <= stand or not self.liste.winfo_ismapped():
             ui.stoppe(self, ("ring", iid))
             self.ring_ziel[iid] = ziel
             self._ring_zeigen(iid, ziel)
@@ -1083,185 +884,126 @@ class App(tk.Tk):
 
     def _ring_zeigen(self, iid, anteil):
         self.ring_stand[iid] = anteil
-        self.tree.item(iid, image=ui.icon("run", ui.px(16), fraction=anteil))
+        self.liste.setze(iid, symbol=ui.icon("run", ui.px(18), fraction=anteil))
 
-    @staticmethod
-    def status_text(it):
-        """Ganzer Text der Spalte „Status“: was mit der Datei ist bzw. was dabei herauskam (das Symbol davor
-        sagt schon, ob sie fertig ist). Die Liste kürzt ihn, wenn er nicht hineinpasst."""
+    def status_text(self, it):
+        """Zweite Zeile einer Datei in der Liste. Das Symbol davor sagt schon, ob sie fertig ist; hier steht, was es dazu zu wissen gibt."""
         status = it["status"]
-        if status == DONE:
-            woerter = Tn(it["words"], "{n} Wort", "{n} Wörter")
-            teile = [{SCHON_DURCHSUCHBAR: T("War schon durchsuchbar"), KEIN_TEXT: T("Kein Text gefunden"),
-                      ACHTUNG: T("{woerter}, Achtung: siehe Details", woerter=woerter)}.get(it.get("note"), woerter)]
-            if it.get("saved"):                       # automatisch neben dem Original gespeichert
-                # der Name nur, wenn er vom üblichen abweicht ("… (2).pdf"); der ganze Pfad steht in den Details
-                # und hinter "Gespeichertes Ergebnis im Explorer zeigen"
-                name = it["saved"].name
-                teile.append(T("gespeichert als {name}", name=name) if re.search(r" \(\d+\)\.pdf$", name) else T("gespeichert"))
-            elif it["exported"]:
-                teile.append(T("exportiert"))
-            elif it.get("save_failed"):
-                teile.append(T("nicht gespeichert, bitte exportieren"))
-            teile.append(fmt_duration(it["secs"]))
-            return " · ".join(teile)
+        if status == RUNNING:
+            return it.get("detail", "")
         if status == FAILED:
             return it.get("error") or T(STATUS_TEXT[FAILED])
-        return it.get("detail") or T(STATUS_TEXT[status])      # wird erkannt (mit Anteil), wartet, abgebrochen
+        texte = [Tn(it["pages"], "{n} Seite", "{n} Seiten")] if it["pages"] else []
+        if status == DONE:
+            woerter = Tn(it["words"], "{n} Wort", "{n} Wörter")
+            texte.append({SCHON_DURCHSUCHBAR: T("war schon durchsuchbar"), KEIN_TEXT: T("kein Text gefunden"),
+                          ACHTUNG: T("{woerter}, Achtung: siehe Details", woerter=woerter)}.get(it.get("note"), woerter))
+            if it.get("save_failed") and not it["exported"]:
+                texte.append(T("nicht gespeichert, bitte exportieren"))
+            elif it.get("saved") and re.search(r" \(\d+\)\.pdf$", it["saved"].name):      # nur, wenn der Name vom üblichen abweicht
+                texte.append(T("gespeichert als {name}", name=it["saved"].name))
+            elif not it["exported"]:
+                texte.append(T("noch nicht gespeichert"))
+        elif status == CANCELLED or self.running:
+            texte.append(T(STATUS_TEXT[status]))
+        return " · ".join(texte)
 
-    def _zeile_texte(self, iid):
-        """Name und Status einer Zeile schreiben – mit „…“ gekürzt, wenn sie nicht ganz in ihre Spalte passen
-        (Namen in der Mitte, damit Endung und Nummer sichtbar bleiben); self.voll merkt sich dann den ganzen Text."""
-        it = self.items[iid]
-        f = ui.font(10)
-        name, status = str(it["rel"]), self.status_text(it)
-        name_k = ui.kuerzen(name, f, self._platz[0], mitte=True)
-        status_k = ui.kuerzen(status, f, self._platz[1])
-        self.voll[iid] = (name if name_k != name else "", status if status_k != status else "")
-        self.tree.item(iid, text="  " + name_k, values=(it["pages"] or "–", EINZUG + status_k))
+    def _auswahl_geaendert(self):
+        self.update_buttons()
+        ui.abbrechen(self, self._anzeige_job)                   # beim schnellen Durchgehen nur die Datei, bei der man bleibt
+        self._anzeige_job = ui.nach(self, 60, self._anzeigen)
 
-    def _gewaehlt(self, nur_auswahl=True):
-        """Die Datei, auf die sich Öffnen und Kontrollansicht beziehen: die zuletzt angeklickte der Auswahl, sonst
-        die erste gewählte. nur_auswahl=False: ohne Auswahl die mit dem Fokus (Doppelklick, Strg+K)."""
-        sel, focus = self.tree.selection(), self.tree.focus()
-        if focus in sel:
-            return focus
-        return sel[0] if sel else (None if nur_auswahl else focus)
+    def _anzeigen(self):
+        """Die gewählte Datei rechts zeigen: das Ergebnis, wenn es eines gibt, sonst das Original"""
+        self._anzeige_job = None
+        iid = self._gewaehlt()
+        it = self.items.get(iid)
+        if not it:
+            self.vorschau.leer(T("Datei auswählen, um sie anzusehen."))
+            return
+        fertig = bool(it["status"] == DONE and it["result"] and Path(it["result"]).exists())
+        pdf = Path(it["result"] if fertig else it["src"])
+        if (self.vorschau.schluessel, self.vorschau.pdf, self.vorschau.ergebnis) != (iid, pdf, fertig):
+            self.vorschau.zeige(iid, pdf, ergebnis=fertig, gesamt=it["words"])
+
+    def _gewaehlt(self):
+        """Die Datei, auf die sich Dokumentansicht und Öffnen beziehen: die zuletzt angeklickte der Auswahl, sonst die erste gewählte"""
+        wahl = self.liste.auswahl()
+        return self.liste.aktiv if self.liste.aktiv in wahl else wahl[0] if wahl else None
 
     def update_buttons(self):
         busy = self.running
         self.add_btn.config(state="disabled" if busy else "normal")
-        it = self.items.get(self._gewaehlt())
-        fertig = bool(it and it["status"] == DONE and it["result"])
-        self.open_btn.config(state="normal" if fertig else "disabled")
-        self.kontrolle_btn.config(state="normal" if fertig else "disabled")
-        self.remove_btn.config(state="normal" if self.tree.selection() and not busy else "disabled")
-        self.clear_btn.config(state="normal" if self.items and not busy else "disabled")
+        self.remove_btn.config(state="normal" if self.liste.auswahl() and not busy else "disabled")
         has_done = any(it["status"] == DONE for it in self.items.values())
         self.export_btn.config(state="normal" if has_done and not busy else "disabled")
         if not busy:
-            self.start_btn.config(text=T("Erkennen"), kind="primary", icon_name="play", command=self.start,
+            self.start_btn.config(text=T("Erkennen"), kind="akzent", icon_name="play", command=self.start,
                                   state="normal" if self.items else "disabled")
         else:
-            self.start_btn.config(text=T("Abbrechen"), kind="secondary", icon_name="stop", command=self.cancel,
+            self.start_btn.config(text=T("Abbrechen"), kind="normal", icon_name="stop", command=self.cancel,
                                   state="disabled" if self.cancel_event.is_set() else "normal")
-        n = len(self.items)
-        pages = sum(it["pages"] for it in self.items.values())
-        self.count_lbl.config(text=f"{files_text(n)} · {Tn(pages, '{n} Seite', '{n} Seiten')}" if n else "")
-        if self.items:
-            self.drop.pack_forget()
-            self.listbox.pack(fill="both", expand=True)
-            if not self.list_actions.winfo_manager():
-                self.list_actions.pack(side="right", before=self.files_title)
-        else:
-            self.listbox.pack_forget()
-            self.list_actions.pack_forget()
-            self.drop.pack(fill="both", expand=True)
-        self._fit_files_top()
+        if not busy:
+            self._umfang_zeigen()
+        self.zeige_seite()
+
+    def _umfang_zeigen(self):
+        """Statuszeile ohne laufende Erkennung: wie viele Dateien und Seiten, nach einem Lauf auch, wie lange er dauerte"""
+        n, pages = len(self.items), sum(it["pages"] or 0 for it in self.items.values())
+        self.status.config(text=" · ".join(x for x in (files_text(n), Tn(pages, "{n} Seite", "{n} Seiten"), self.fertig_text) if x) if n else "")
 
     def preview(self, iid=None):
-        it = self.items.get(iid or self._gewaehlt(nur_auswahl=False))
+        """Ergebnis im PDF-Programm öffnen"""
+        it = self.items.get(iid or self._gewaehlt())
         if it and it["status"] == DONE and it["result"] and it["result"].exists():
             try:
-                os.startfile(it["result"])
+                os.startfile(it["saved"] if it.get("saved") and it["saved"].exists() else it["result"])
             except OSError as e:
                 messagebox.showerror(T("Vorschau"), T("Die Datei konnte nicht geöffnet werden:") + f"\n{e}")
 
     def context_menu(self, event):
-        self._tip_aus()
-        iid = self.tree.identify_row(event.y)
+        iid = self.liste.zeile_bei(event.y)
         if not iid:
             return
-        if iid not in self.tree.selection():
-            self.tree.selection_set(iid)
-        self.tree.focus(iid)
+        if iid not in self.liste.auswahl():
+            self.liste.waehle([iid], aktiv=iid)
         it = self.items[iid]
-        m = self.ctx
-        m.delete(0, "end")
-        m.add_command(label=T("Ergebnis öffnen"), command=lambda: self.preview(iid),
-                      state="normal" if it["status"] == DONE else "disabled")
-        m.add_command(label=T("Kontrollansicht"), accelerator=T("Strg+K"), command=lambda: self.open_kontrolle(iid),
-                      state="normal" if it["status"] == DONE else "disabled")
-        m.add_command(label=T("Original im Explorer zeigen"),
-                      command=lambda: subprocess.Popen(["explorer", "/select,", str(it["src"])]))
-        if it["status"] == DONE and it.get("saved"):
-            m.add_command(label=T("Gespeichertes Ergebnis im Explorer zeigen"),
-                          command=lambda: subprocess.Popen(["explorer", "/select,", str(it["saved"])]))
-        m.add_separator()
-        m.add_command(label=T("Exportieren …"), accelerator=T("Strg+E"), command=self.export,
-                      state="normal" if it["status"] == DONE and not self.running else "disabled")
-        m.add_command(label=T("Entfernen"), accelerator=T("Entf"), command=self.remove_selected,
-                      state="disabled" if self.running else "normal")
-        m.tk_popup(event.x_root, event.y_root)
+        fertig, frei = it["status"] == DONE, not self.running
+        eintraege = [dict(text=T("Ergebnis öffnen"), symbol="extern", befehl=lambda: self.preview(iid), aktiv=fertig),
+                     dict(text=T("Original im Explorer zeigen"), symbol="folder", befehl=lambda: self._im_explorer(it["src"]))]
+        if fertig and it.get("saved"):
+            eintraege.append(dict(text=T("Ergebnis im Explorer zeigen"), symbol="folder", befehl=lambda: self._im_explorer(it["saved"])))
+        eintraege += [None, dict(text=T("Exportieren …"), symbol="export", kuerzel=T("Strg+E"), befehl=self.export, aktiv=fertig and frei),
+                      dict(text=T("Entfernen"), symbol="delete", kuerzel=T("Entf"), befehl=self.remove_selected, aktiv=frei),
+                      dict(text=T("Alle entfernen"), befehl=self.clear_list, aktiv=frei)]
+        ui.Menue(self.liste.c, eintraege).bei(event.x_root, event.y_root)
 
-    def open_kontrolle(self, iid=None, seite=None, nur_ocr=True):
-        """Kontrollansicht der gewählten fertigen Datei öffnen (Strg+K); höchstens eine ist offen."""
-        if iid is None:
-            iid = self._gewaehlt(nur_auswahl=False)
-        it = self.items.get(iid)
-        if not (it and it["status"] == DONE and it["result"] and Path(it["result"]).exists()):
-            self.bell()
-            return None
-        self.close_kontrolle()
-        self.kontrolle = Kontrollansicht(self, it["result"], str(it["rel"]), seite=seite, nur_ocr=nur_ocr)
-        self.kontrolle.iid = iid
-        return self.kontrolle
-
-    def close_kontrolle(self, iid=None):
-        """Offene Kontrollansicht schließen (nur die von iid, falls angegeben)."""
-        k = self.kontrolle
-        if k is not None and (iid is None or k.iid == iid):
-            try:
-                k.destroy()
-            except tk.TclError:
-                pass
-            self.kontrolle = None
-
-    def toggle_log(self, resize=True):
-        """Details auf- und zuklappen; das Fenster wächst bzw. schrumpft dabei mit (wie unter macOS)."""
-        extra = ui.px(DETAILS_HOEHE) + ui.px(12)
-        show = not self.logcard.winfo_manager()
-        if show:
-            self.logcard.configure(height=ui.px(DETAILS_HOEHE))
-            self.logcard.pack(fill="x", pady=(0, ui.px(12)), before=self.progress)
-            self.log_btn.config(text=T("Details ausblenden"))
-            self.log_scroll.pack_forget()                     # neu entscheiden, ob sie gebraucht wird
+    def toggle_log(self):
+        """Details auf- und zuklappen"""
+        if self.details.winfo_manager():
+            self.details.pack_forget()
+        else:
+            self.details.pack(side="bottom", fill="x", after=self.foot)
             self.update_idletasks()
             self.text.see("end")
-            self._log_scroll(*self.text.yview())
-        else:
-            self.logcard.pack_forget()
-            self.log_btn.config(text=T("Details anzeigen"))
-        if resize and self.state() == "normal":
-            w, h = self.winfo_width(), self.winfo_height()
-            h = h + extra if show else h - extra
-            bottom = self.winfo_screenheight() - ui.px(56)                 # Platz für die Taskleiste lassen
-            title = self.winfo_rooty() - self.winfo_y()                     # Höhe der Titelleiste
-            h = min(h, bottom - title)
-            y = min(self.winfo_y(), bottom - title - h)                     # nach oben rücken statt abschneiden
-            self.minsize(ui.px(880), 1)
-            self.geometry(f"{w}x{h}+{self.winfo_x()}+{max(0, y)}")
-        self._fit_minsize()
+        self.log_btn.config(an=bool(self.details.winfo_manager()))
 
-    # ------------------------------------------------------------------ Hell / Dunkel
+    # ------------------------------------------------------------------ Hell / Dunkel, Sprache, Bildschirm
     def set_design(self):
-        """Design gewählt (Auto, Hell, Dunkel): merken und, wenn sich das Aussehen dadurch ändert, umbauen."""
-        self.settings["dark"] = {"hell": False, "dunkel": True}.get(self.var_design.get())   # Auto: None
+        """Design gewählt (wie Windows, Hell, Dunkel): merken und, wenn sich das Aussehen dadurch ändert, umbauen."""
+        self.settings["dark"] = {"hell": False, "dunkel": True}.get(self.var_design.get())   # wie Windows: None
         self.store_settings()
-        dark = ui.system_dark() if self.settings["dark"] is None else self.settings["dark"]
-        if dark != ui.IS_DARK:              # erst, wenn der Knopf zur Wahl geglitten ist (er verschwindet beim Umbau)
-            self.after(ui.Segmented.MS + 30, lambda: self.apply_theme(dark))
+        self.apply_theme(ui.system_dark() if self.settings["dark"] is None else self.settings["dark"])
 
     def set_sprache(self):
-        """Sprache gewählt (Auto, Deutsch, English): merken und das Fenster in ihr neu aufbauen"""
+        """Sprache gewählt: merken und das Fenster in ihr neu aufbauen"""
         self.settings["sprache"] = self.var_sprache.get()
         self.store_settings()
         vorher = sprache.aktiv()
         sprache.waehle(self.settings["sprache"])
         if sprache.aktiv() != vorher:
-            if not self.running:
-                self.status.config(text=T("Bereit"))
-            self.after(ui.Segmented.MS + 30, lambda: ui.ueberblenden(self, lambda: self._umbauen(ui.IS_DARK)))
+            self.fertig_text = ""
+            ui.ueberblenden(self, lambda: self._umbauen(ui.IS_DARK))
 
     def apply_theme(self, dark):
         """Design wechseln – hinter einem Bild des alten Fensters, das danach weich ausblendet (ui.ueberblenden), statt
@@ -1271,48 +1013,40 @@ class App(tk.Tk):
             ui.ueberblenden(self, lambda: self._umbauen(dark))
 
     def _umbauen(self, dark):
-        """Palette tauschen und die Oberfläche neu aufbauen. Liste, Fortschritt, Protokoll, Meldung und eine laufende
+        """Palette tauschen und die Oberfläche neu aufbauen. Liste, Dokument, Fortschritt, Protokoll, Meldung und eine laufende
         Erkennung bleiben dabei erhalten (der Arbeits-Thread berührt keine Widgets)."""
-        keep = dict(log=self.text.get("1.0", "end-1c"), log_shown=bool(self.logcard.winfo_manager()),
-                    progress=(self.progress.value, self.progress.maximum),
-                    progress_shown=self.progress.visible and self.running,      # nach dem Lauf: gleich aus
-                    status=self.status.cget("text"),
-                    selection=self.tree.selection(), focus=self.tree.focus(), top=self.tree.yview()[0])
-        k = self.kontrolle                        # offene Kontrollansicht im neuen Design wieder öffnen
-        keep["kontrolle"] = ((k.iid, k.seite, bool(k.var_nur.get()), k.geometry())
-                             if k is not None and k.winfo_exists() else None)
-        keep["meldung"] = self.meldung.zustand()
-        self.close_kontrolle()
+        if ui.Menue.offen:
+            ui.Menue.offen.zu()
+        log, details, balken = self.text.get("1.0", "end-1c"), bool(self.details.winfo_manager()), (self.progress.value, self.progress.maximum)
+        zeigt, status, meldung, rubrik = self.progress.visible and self.running, self.status.cget("text"), self.meldung.zustand(), self.sett.rubrik
+        wahl, aktiv, oben, stelle = self.liste.auswahl(), self.liste.aktiv, self.liste.oben / ui.px(ui.Liste.ZEILE), self.vorschau.stelle()
         ui.set_theme(dark)
         self.configure(bg=ui.BG)
         for w in self.winfo_children():
             if not getattr(w, "bleibt", False):        # Deckblatt der Überblendung
                 w.destroy()
-        self._style()
         self._build()                                  # (zeichnet auch „Gerade in Arbeit“ wieder)
-        for zeile in keep["log"].splitlines(keepends=True):
+        self.sett.zeige(rubrik)
+        for zeile in log.splitlines(keepends=True):
             self._log_add(zeile)
-        if keep["log_shown"]:
-            self.toggle_log(resize=False)
-        self.progress.set(*keep["progress"], sofort=True)
-        self.progress.show(keep["progress_shown"])
-        self.status.config(text=keep["status"])
+        if details:
+            self.toggle_log()
+        self.progress.set(*balken, sofort=True)
+        self.progress.show(zeigt)
         for iid in self.items:
-            self.tree.insert("", "end", iid=iid)
             self.set_item(iid)
-        self.tree.selection_set([i for i in keep["selection"] if i in self.items])
-        if keep["focus"] in self.items:
-            self.tree.focus(keep["focus"])
+        self.liste.waehle(wahl, aktiv=aktiv)
         self.update_buttons()
+        if self.running:
+            self.status.config(text=status)
         self.update_idletasks()
-        self.tree.yview_moveto(keep["top"])
-        if keep["meldung"]:
-            self.meldung.zeige(*keep["meldung"], sofort=True)
+        self.liste._rolle(oben * ui.px(ui.Liste.ZEILE))
+        ui.abbrechen(self, self._anzeige_job)
+        self._anzeigen()
+        self.vorschau._anordnen(stelle)
+        if meldung:
+            self.meldung.zeige(*meldung, sofort=True)
         ui.nach(self, 200, lambda: ui.titlebar(self))  # Titelleiste mitten in der Überblendung umfärben, nicht davor
-        if keep["kontrolle"]:
-            iid, seite, nur, geometry = keep["kontrolle"]
-            if self.open_kontrolle(iid, seite=seite, nur_ocr=nur):
-                self.kontrolle.geometry(geometry)
 
     # ------------------------------------------------------------------ Ablauf
     def log(self, msg):
@@ -1351,62 +1085,73 @@ class App(tk.Tk):
                 self.set_item(val[0], **val[1])
             elif kind == "teil":
                 if val[0] in self.teil_schlange:            # (nicht mehr, wenn gerade abgebrochen)
-                    self.teil_text[val[0]] = val[1]
+                    self.teil_text[val[0]], self.teil_anteil = val[1:]
                     self._teil_schreiben(val[0])
+                    self._laden_zeigen()
             elif kind == "teil_ende":
                 self._teil_fertig(*val)
             elif kind == "progress":
                 done, total, eta = val
                 self.progress.set(done, max(total, 1))
+                self.taskleiste.zeige(done / max(total, 1))
                 self.progress_text = Tn(total, "{prozent} von {n} Seite", "{prozent} von {n} Seiten", prozent=prozent(done / max(total, 1)))
                 if eta:
                     self.progress_text += " · " + T("noch etwa {zeit}", zeit=fmt_duration(eta))
                 self.update_status()
             elif kind == "done":
-                self.running = False
+                self.running, self.fertig_text = False, val[0]
                 self.progress.show(False, verzoegert=900)     # erst voll stehen lassen, dann ausblenden
+                self.taskleiste.zeige(None)
+                self.taskleiste.blinke()
+                for iid in self.items:                          # ohne „wartet“
+                    self.set_item(iid)
                 self.update_buttons()
-                self.status.config(text=val[0])
                 self.bell()
                 if val[1]:
                     self._melde_fertig(val[1])
         self.after(100, self.drain)
 
+    def _teil_schreiben(self, name):
+        self.sett.stand_schreiben(name)
+
+    def _laden_zeigen(self):
+        """In der Statuszeile: welcher Zusatzteil gerade lädt und wie weit er ist"""
+        if self.teil_aktiv:
+            self.lade_btn.config(text=T("{name} wird geladen · {prozent}", name=T(LADE_NAMEN[self.teil_aktiv]), prozent=prozent(self.teil_anteil)))
+            if not self.lade_btn.winfo_manager():
+                self.lade_btn.pack(side="right", after=self.log_btn)
+        else:
+            self.lade_btn.pack_forget()
+
     def _melde_fertig(self, r):
-        """Zusammenfassung eines Laufs als Meldung unten in der Liste statt eines Dialogs, den man wegklicken müsste
-        (die Statuszeile behält sie): mit „Kontrollansicht“ und „Ordner öffnen“ bzw. „Exportieren“. Fehler und nicht
-        Gespeichertes bleiben stehen, bis man die Meldung schließt; sonst verschwindet sie nach einer Weile."""
-        erste = r["erste"] if r["erste"] in self.items else None
-        kontrolle = [(T("Kontrollansicht"), lambda: self.open_kontrolle(erste))] if erste else []
+        """Zusammenfassung eines Laufs als Meldung statt eines Dialogs, den man wegklicken müsste: mit „Ordner öffnen“ bzw. „Exportieren“.
+        Fehler und nicht Gespeichertes bleiben stehen, bis man die Meldung schließt; sonst verschwindet sie nach einer Weile."""
         if r["failed"]:
             text = T("{ok} von {n} erkannt", ok=r["ok"], n=r["n"]) + " · " + T("{dateien} mit Fehler", dateien=files_text(r["failed"]))
-            aktionen, dauer = [(T("Details"), self._details_zeigen)] + kontrolle, None
+            aktionen, dauer = [(T("Details"), self._details_zeigen)], None
         elif r["unsaved"]:
             text = T("{dateien} nicht neben dem Original gespeichert, bitte exportieren", dateien=files_text(len(r["unsaved"])))
-            aktionen, dauer = [(T("Exportieren"), self.export)] + kontrolle, None
+            aktionen, dauer = [(T("Exportieren"), self.export)], None
+        elif r["gespeichert"]:
+            text = Tn(r["ok"], "{n} Datei erkannt und neben dem Original gespeichert", "{n} Dateien erkannt und neben den Originalen gespeichert")
+            aktionen, dauer = [(T("Ordner öffnen"), lambda: self._im_explorer(r["gespeichert"][0]))], 12000
         else:
-            text = T("{ok} von {n} erkannt in {zeit}", ok=r["ok"], n=r["n"], zeit=r["elapsed"])
-            if r["gespeichert"]:
-                text += " · " + T("neben dem Original gespeichert" if r["ok"] == 1 else "neben den Originalen gespeichert")
-                aktionen = kontrolle + [(T("Ordner öffnen"), lambda: self._im_explorer(r["gespeichert"][0]))]
-            else:
-                aktionen = kontrolle + [(T("Exportieren"), self.export)]
-            dauer = 12000
+            text = Tn(r["ok"], "{n} Datei erkannt", "{n} Dateien erkannt")
+            aktionen, dauer = [(T("Exportieren"), self.export)], 12000
         self.meldung.zeige(text, aktionen=aktionen, dauer=dauer)
 
     def _details_zeigen(self):
-        if not self.logcard.winfo_manager():
+        if not self.details.winfo_manager():
             self.toggle_log()
 
     @staticmethod
     def _im_explorer(pfad):
         subprocess.Popen(["explorer", "/select,", str(pfad)])
+
     def show_activity(self, name, aktiv):
-        """Was gerade bearbeitet wird – in den Details („Gerade in Arbeit“, „Grafikkarte liest“) und kurz in der
-        Statuszeile. aktiv: [engine.Arbeit, …]; leer: nichts mehr in Arbeit."""
+        """Was gerade bearbeitet wird, für die Details („Gerade in Arbeit“, „Grafikkarte liest“). aktiv: [engine.Arbeit, …]; leer: nichts"""
         self.activity, self.activity_name = list(aktiv), name
         self._details_zeichnen()
-        self.update_status()
 
     def _details_zeichnen(self):
         """Details aus self.activity zeichnen (auch nach dem Designwechsel)."""
@@ -1418,18 +1163,12 @@ class App(tk.Tk):
             self.gpu_lbl.pack_forget()
 
     def update_status(self):
-        if not self.running:
-            return
-        text = self.progress_text
-        if self.activity:
-            a = next((x for x in self.activity if x.ort == "gpu"), None) or \
-                next((x for x in self.activity if x.ort != "warten"), self.activity[0])
-            more = len(self.activity) - 1
-            text += " · " + T("Seite {seite}: {tut}", seite=a.seite, tut=a.text) + (" " + T("(+{n} weitere)", n=more) if more else "")
-        self.status.config(text=text)
+        if self.running:
+            self.status.config(text=self.progress_text)
 
     def cancel(self):
         self.cancel_event.set()
+        self.arbeiter.brich_ab()
         self.start_btn.config(state="disabled")
         self.progress_text = T("Wird abgebrochen …")
         self.activity = []
@@ -1440,9 +1179,7 @@ class App(tk.Tk):
             return
         todo = [iid for iid, it in self.items.items() if it["status"] != DONE]
         if not todo:
-            if not self.items:
-                messagebox.showwarning(T("Keine Dateien"), T("Bitte zuerst PDF-Dateien hinzufügen."))
-            elif messagebox.askyesno(T("Erneut erkennen?"), T("Alle Dateien sind bereits fertig. Noch einmal erkennen?")):
+            if self.items and messagebox.askyesno(T("Erneut erkennen?"), T("Alle Dateien sind bereits fertig. Noch einmal erkennen?")):
                 todo = list(self.items)
             if not todo:
                 return
@@ -1450,13 +1187,16 @@ class App(tk.Tk):
         if problems:
             messagebox.showerror(T("Installation unvollständig"), "\n".join(problems))
             return
+        if self.in_einstellungen:
+            self.toggle_settings()
         self.store_settings()
         self.meldung.verberge()
-        for iid in todo:
-            self.close_kontrolle(iid)                    # das Ergebnis wird neu geschrieben
-            self.set_item(iid, status=WAITING, error="", detail="", exported=False, saved=None, save_failed=False)
+        self._zaehle_seiten(10 ** 7)                            # der Fortschritt rechnet mit allen Seiten
         self.cancel_event.clear()
+        self.arbeiter.beginne()
         self.running = True
+        for iid in todo:
+            self.set_item(iid, status=WAITING, error="", detail="", exported=False, saved=None, save_failed=False)
         self.progress.set(0, 1)
         self.progress.show(True)
         self.update_buttons()
@@ -1464,6 +1204,8 @@ class App(tk.Tk):
         opts = dict(fast=genau == "schnell", auto_rotate=bool(self.var_rotate.get()),
                     folien=genau == "maximal" and self.folien_ok, fraktur=self.var_fraktur.get(),
                     formeln=bool(self.var_formeln.get()), vl=bool(self.var_vl.get()))
+        if genau == "maximal" and not self.folien_ok:
+            self.meldung.zeige(T("PaddleOCR ist noch nicht geladen, deshalb wird diesmal mit „Normal“ gelesen."), dauer=None)
         save = (self.var_suffix.get() or "_OCR") if self.var_auto_save.get() else None
         threading.Thread(target=self.worker, args=(todo, opts, save), daemon=True).start()
 
@@ -1475,107 +1217,105 @@ class App(tk.Tk):
         gc.collect()
         self.after(self.AUFRAEUMEN, self._aufraeumen)
 
+    def _folge_windows(self):
+        """Hat Windows inzwischen zwischen Hell und Dunkel oder die Akzentfarbe gewechselt, folgt das Fenster"""
+        dark = ui.system_dark() if self.settings["dark"] is None else ui.IS_DARK
+        if (dark, ui.akzent()) != (ui.IS_DARK, ui.ACCENT) and not ui.Menue.offen:
+            ui.ueberblenden(self, lambda: self._umbauen(dark))
+        self.after(2000, self._folge_windows)
+
     def worker(self, todo, opts, save=None):
         """Erkennung im Hintergrund. save: Zusatz für das automatische Speichern neben dem Original (None: aus)."""
         total = sum(self.items[i]["pages"] or 1 for i in todo)
         done_before, ok, failed = 0, 0, 0
-        saved_n, unsaved, gespeichert, fertige = 0, [], [], []
+        unsaved, gespeichert = [], []
         t0 = time.perf_counter()
         self.msgs.put(("progress", 0, total, None))
-        # Die Lesedienste (PaddleOCR, Formeln, PaddleOCR-VL) bleiben für alle Dateien des Laufs geladen
-        with engine.Lesesitzung() as sitzung:
-            for iid in todo:
-                it = self.items[iid]
-                n = it["pages"] or 1
-                if self.cancel_event.is_set():
-                    self.msgs.put(("item", iid, dict(status=CANCELLED, detail="")))
-                    continue
-                dst = self.workdir / f"{iid}.pdf"
-                self.log(f"{it['rel']}  ({Tn(n, '{n} Seite', '{n} Seiten')})\n")
-                self.msgs.put(("item", iid, dict(status=RUNNING, frac=0.0, detail=T("Wird erkannt · {prozent}", prozent=prozent(0)))))
-                t_file = time.perf_counter()
+        for iid in todo:
+            it = self.items[iid]
+            n = it["pages"] or 1
+            if self.cancel_event.is_set():
+                self.msgs.put(("item", iid, dict(status=CANCELLED, detail="")))
+                continue
+            dst = self.workdir / f"{iid}.pdf"
+            self.log(f"{it['rel']}  ({Tn(n, '{n} Seite', '{n} Seiten')})\n")
+            self.msgs.put(("item", iid, dict(status=RUNNING, frac=0.0, detail=T("Wird erkannt · {prozent}", prozent=prozent(0)))))
+            t_file = time.perf_counter()
 
-                def progress(page, pages, base=done_before, iid=iid):
-                    # page: erledigte Seiten dieser Datei samt Bruchteilen der gerade bearbeiteten (laufend gemeldet)
-                    done = base + page
-                    elapsed = time.perf_counter() - t0
-                    eta = elapsed / done * (total - done) if done > 0.05 * total or (done and elapsed > 20) else None
-                    self.msgs.put(("progress", done, total, eta))
-                    frac = page / max(pages, 1)
-                    self.msgs.put(("item", iid, dict(frac=frac, detail=T("Wird erkannt · {prozent}", prozent=prozent(frac)))))
+            def progress(page, pages, base=done_before, iid=iid):
+                # page: erledigte Seiten dieser Datei samt Bruchteilen der gerade bearbeiteten (laufend gemeldet)
+                done = base + page
+                elapsed = time.perf_counter() - t0
+                eta = elapsed / done * (total - done) if done > 0.05 * total or (done and elapsed > 20) else None
+                self.msgs.put(("progress", done, total, eta))
+                frac = page / max(pages, 1)
+                self.msgs.put(("item", iid, dict(frac=frac, detail=T("Wird erkannt · {prozent}", prozent=prozent(frac)))))
 
-                def activity(aktiv, name=str(it["rel"])):
-                    self.msgs.put(("aktiv", name, aktiv))
+            def activity(aktiv, name=str(it["rel"])):
+                self.msgs.put(("aktiv", name, aktiv))
 
-                try:
-                    warnings = []
+            try:
+                warnings = []
 
-                    def file_log(msg, warnings=warnings):
-                        if "ACHTUNG" in msg or "WARNING" in msg:
-                            warnings.append(msg)
-                        self.log(msg)
-                    pages, words = engine.process_pdf(it["src"], dst, log=file_log, progress=progress,
-                                                      activity=activity, cancel=self.cancel_event.is_set,
-                                                      sitzung=sitzung, **opts)
-                    secs = time.perf_counter() - t_file
-                    note = ""
-                    if not words:
-                        note = SCHON_DURCHSUCHBAR if has_text(dst) else KEIN_TEXT
-                    if warnings:                    # z.B. alte Textebene ließ sich nicht entfernen
-                        note = ACHTUNG
-                    saved, save_error = None, ""
-                    if save is not None:            # neben dem Original speichern; scheitert das, bleibt "Exportieren"
-                        try:
-                            saved = neben_original_speichern(dst, it["src"], save)
-                        except OSError as e:
-                            save_error = e.strerror or str(e)
-                    self.msgs.put(("item", iid, dict(status=DONE, detail="", result=dst, words=words, secs=secs,
-                                                     pages=pages, note=note, exported=saved is not None, saved=saved,
-                                                     save_failed=bool(save_error))))
-                    text = {SCHON_DURCHSUCHBAR: T("War schon durchsuchbar"), KEIN_TEXT: T("Kein Text gefunden")}.get(note)
-                    self.log("  " + (T("✔ {text} ({zeit})", text=text, zeit=fmt_duration(secs)) if text else
-                                     T("✔ {woerter} erkannt ({zeit})", woerter=wort_zahl(words), zeit=fmt_duration(secs))) + "\n")
-                    if saved is not None:
-                        saved_n += 1
-                        gespeichert.append(saved)
-                        self.log("  " + T("Gespeichert neben dem Original: {pfad}", pfad=saved) + "\n")
-                    elif save_error:
-                        unsaved.append(str(it["rel"]))
-                        self.log("  " + T("! Konnte nicht neben dem Original gespeichert werden ({grund}). Mit „Exportieren“ an einem anderen Ort "
-                                          "speichern.", grund=save_error) + "\n")
-                    ok += 1
-                    fertige.append(iid)
-                except engine.OcrError as e:
-                    cancelled = self.cancel_event.is_set()
-                    self.msgs.put(("item", iid, dict(status=CANCELLED if cancelled else FAILED, detail="",
-                                                     error="" if cancelled else str(e))))
-                    self.log(f"  ✘ {e}\n")
-                    failed += 0 if cancelled else 1
-                except Exception as e:                       # unerwartet: Details ins Protokoll
-                    self.msgs.put(("item", iid, dict(status=FAILED, detail="", error=str(e))))
-                    self.log("  " + T("✘ Fehler: {fehler}", fehler=e) + f"\n{traceback.format_exc()}\n")
-                    failed += 1
-                done_before += n
-                self.msgs.put(("aktiv", "", []))
-                self.msgs.put(("progress", done_before, total, None))
+                def file_log(msg, warnings=warnings):
+                    if "ACHTUNG" in msg or "WARNING" in msg:
+                        warnings.append(msg)
+                    self.log(msg)
+                if grund := unlesbar(it["src"]):
+                    raise engine.OcrError(grund)
+                pages, words = self.arbeiter.lies(it["src"], dst, log=file_log, progress=progress, activity=activity, **opts)
+                secs = time.perf_counter() - t_file
+                note = ""
+                if not words:
+                    note = SCHON_DURCHSUCHBAR if has_text(dst) else KEIN_TEXT
+                if warnings:                    # z.B. alte Textebene ließ sich nicht entfernen
+                    note = ACHTUNG
+                saved, save_error = None, ""
+                if save is not None:            # neben dem Original speichern; scheitert das, bleibt "Exportieren"
+                    try:
+                        saved = neben_original_speichern(dst, it["src"], save)
+                    except OSError as e:
+                        save_error = e.strerror or str(e)
+                self.msgs.put(("item", iid, dict(status=DONE, detail="", result=dst, words=words, secs=secs,
+                                                 pages=pages, note=note, exported=saved is not None, saved=saved,
+                                                 save_failed=bool(save_error))))
+                text = {SCHON_DURCHSUCHBAR: T("War schon durchsuchbar"), KEIN_TEXT: T("Kein Text gefunden")}.get(note)
+                self.log("  " + (T("✔ {text} ({zeit})", text=text, zeit=fmt_duration(secs)) if text else
+                                 T("✔ {woerter} erkannt ({zeit})", woerter=wort_zahl(words), zeit=fmt_duration(secs))) + "\n")
+                if saved is not None:
+                    gespeichert.append(saved)
+                    self.log("  " + T("Gespeichert neben dem Original: {pfad}", pfad=saved) + "\n")
+                elif save_error:
+                    unsaved.append(str(it["rel"]))
+                    self.log("  " + T("! Konnte nicht neben dem Original gespeichert werden ({grund}). Mit „Exportieren“ an einem anderen Ort "
+                                      "speichern.", grund=save_error) + "\n")
+                ok += 1
+            except engine.OcrError as e:
+                cancelled = self.cancel_event.is_set()
+                self.msgs.put(("item", iid, dict(status=CANCELLED if cancelled else FAILED, detail="",
+                                                 error="" if cancelled else str(e))))
+                self.log(f"  ✘ {e}\n")
+                failed += 0 if cancelled else 1
+            except Exception as e:                       # unerwartet: Details ins Protokoll
+                self.msgs.put(("item", iid, dict(status=FAILED, detail="", error=str(e))))
+                self.log("  " + T("✘ Fehler: {fehler}", fehler=e) + f"\n{getattr(e, 'spur', '') or traceback.format_exc()}\n")
+                failed += 1
+            done_before += n
+            self.msgs.put(("aktiv", "", []))
+            self.msgs.put(("progress", done_before, total, None))
+        self.arbeiter.beende_lauf()
         elapsed = fmt_duration(time.perf_counter() - t0)
-        saved_text = ""
-        if saved_n:
-            saved_text += " · " + T("{n} neben dem Original gespeichert", n=saved_n)
-        if unsaved:
-            saved_text += " · " + T("{n} nicht neben dem Original gespeichert, „Exportieren“ ist möglich", n=len(unsaved))
         if self.cancel_event.is_set():
-            self.msgs.put(("done", T("Abgebrochen · {ok} fertig", ok=ok) + saved_text, None))
+            self.msgs.put(("done", T("abgebrochen"), None))
             return
-        bericht = dict(ok=ok, n=len(todo), failed=failed, elapsed=elapsed, unsaved=unsaved, gespeichert=gespeichert,
-                       erste=fertige[0] if fertige else None)          # für die Meldung (_melde_fertig)
-        self.msgs.put(("done", T("Fertig · {ok} von {n} erkannt in {zeit}", ok=ok, n=len(todo), zeit=elapsed) + saved_text, bericht))
+        bericht = dict(ok=ok, n=len(todo), failed=failed, unsaved=unsaved, gespeichert=gespeichert)           # für die Meldung (_melde_fertig)
+        self.msgs.put(("done", T("fertig in {zeit}", zeit=elapsed), bericht))
 
     # ------------------------------------------------------------------ Export
     def export(self):
         if self.running:
             return
-        sel = [i for i in self.tree.selection() if self.items[i]["status"] == DONE]
+        sel = [i for i in self.liste.auswahl() if self.items[i]["status"] == DONE]
         chosen = sel or [i for i, it in self.items.items() if it["status"] == DONE]
         if not chosen:
             return
@@ -1615,15 +1355,10 @@ class App(tk.Tk):
             return
         self.settings["last_export_dir"] = str(folder)
         self.store_settings()
-        self.status.config(text=T("{dateien} gespeichert in „{ordner}“", dateien=files_text(len(targets)), ordner=folder.name or folder))
         if self.var_open.get():
-            try:
-                os.startfile(folder)
-            except OSError:
-                pass
-        else:                                   # kurze Meldung unten in der Liste statt eines Dialogs
-            self.meldung.zeige(T("{dateien} gespeichert in „{ordner}“", dateien=files_text(len(targets)), ordner="{name}"), name=folder.name or str(folder),
-                               aktionen=[(T("Ordner öffnen"), lambda: self._ordner_oeffnen(folder))])
+            self._ordner_oeffnen(folder)
+        self.meldung.zeige(T("{dateien} gespeichert in „{ordner}“", dateien=files_text(len(targets)), ordner="{name}"), name=folder.name or str(folder),
+                           aktionen=[] if self.var_open.get() else [(T("Ordner öffnen"), lambda: self._ordner_oeffnen(folder))])
 
     @staticmethod
     def _ordner_oeffnen(folder):
@@ -1635,11 +1370,11 @@ class App(tk.Tk):
     # ------------------------------------------------------------------ Beenden
     def store_settings(self):
         genau = self.var_genau.get()
-        if self.folien_ok or genau != "normal":           # solange PaddleOCR fehlt, eine frühere Wahl „Maximal“ behalten
+        if self.folien_ok or genau != "normal" or self.settings["genauigkeit"] != "maximal":      # „Maximal“ behalten, solange nur PaddleOCR fehlt
             self.settings["genauigkeit"] = genau
         self.settings.update(nachladen=list(self.teil_schlange), auto_rotate=bool(self.var_rotate.get()),
                              open_folder=bool(self.var_open.get()), suffix=self.var_suffix.get() or "_OCR",
-                             auto_save=bool(self.var_auto_save.get()), geometry=self.geometry())
+                             auto_save=bool(self.var_auto_save.get()), geometry=self._normal, skala=ui.S, maximiert=self.state() == "zoomed")
         if self.formeln_ok:                 # ohne den Teil die frühere Wahl nicht überschreiben
             self.settings["formeln"] = bool(self.var_formeln.get())
         if self.vl_ok:
@@ -1661,301 +1396,10 @@ class App(tk.Tk):
             return
         self.cancel_event.set()
         self.teil_abbruch.set()
+        self.arbeiter.beende()
         if self.teil_thread:
             self.teil_thread.join(3)                        # er beendet auch den Paketinstaller
         self.store_settings()                               # merkt sich auch, was noch zu laden ist
-        self.destroy()
-
-
-class Kontrollansicht(tk.Toplevel):
-    """Kontrollansicht einer fertigen Datei: eine Seite der Ergebnis-PDF, jedes Wort der unsichtbaren OCR-Ebene
-    dünn umrandet (Text des PDFs selbst nicht). Aufbau wie das Hauptfenster: oben Titel und Dateiname, rechts die
-    Wahl „Seiten mit Text | Alle Seiten“; darunter links die Seite (Seitenzahl und Blättern darüber), rechts der
-    erkannte Text der Seite in Lesereihenfolge (markier- und kopierbar, „Kopieren“ nimmt ihn ganz); unten die
-    Statuszeile, in der die Maus über einem Wort seinen Text zeigt. Blättern mit den Knöpfen, den Pfeiltasten,
-    Bild↑/Bild↓, Pos1/Ende; „Seiten mit Text“ überspringt die übrigen Seiten.
-    Im Speicher liegt immer nur die gerade gezeigte Seite (die PDF wird für jeden Zugriff kurz geöffnet, damit
-    sie nicht gesperrt bleibt, falls das Ergebnis neu geschrieben wird)."""
-
-    HINWEIS = "Maus über ein umrandetes Wort zeigt seinen Text, die Pfeiltasten blättern."
-    OHNE_TEXT = "Diese Datei enthält keinen erkannten Text. Ihr Text stammt aus dem PDF selbst."
-
-    def __init__(self, app, pdf, name, seite=None, nur_ocr=True):
-        super().__init__(app, bg=ui.BG)
-        P = ui.px
-        self.app, self.pdf, self.iid, self.name = app, Path(pdf), None, name
-        self.title(T("Kontrollansicht: {name}", name=name))
-        self.geometry(f"{P(1040)}x{P(760)}")
-        self.minsize(P(860), P(480))
-        self.var_nur = tk.BooleanVar(value=nur_ocr)
-        with pymupdf.open(self.pdf) as doc:
-            self.n = len(doc)
-        self.zahl = {}                  # Seite -> Anzahl OCR-Wörter (nur Zahlen, keine Seiteninhalte)
-        self.seite, self.woerter, self.boxen = 0, [], []
-        self.bild, self._job, self._hover, self.hinweis = None, None, None, T(self.HINWEIS)
-        self._name_tip = ""             # der ganze Dateiname, solange er gekürzt angezeigt wird
-        self._build(name)
-        if seite is None or not 0 <= seite < self.n:
-            seite = self._nachbar(1, von=-1) if nur_ocr else 0
-            if seite is None:           # nirgends erkannter Text: alle Seiten zeigen
-                self.var_nur.set(False)
-                seite = 0
-                self.hinweis = T(self.OHNE_TEXT)
-        elif nur_ocr and not self._anzahl_seite(seite):
-            self.var_nur.set(False)
-        for seq, richtung in (("<Left>", -1), ("<Up>", -1), ("<Prior>", -1),
-                              ("<Right>", 1), ("<Down>", 1), ("<Next>", 1)):
-            self.bind(seq, lambda e, r=richtung: self._taste(e, lambda: self.blaettern(r)))
-        self.bind("<Home>", lambda e: self._taste(e, lambda: self._springe(self._nachbar(1, von=-1))))
-        self.bind("<End>", lambda e: self._taste(e, lambda: self._springe(self._nachbar(-1, von=self.n))))
-        self.bind("<Escape>", lambda e: self.close())
-        self.protocol("WM_DELETE_WINDOW", self.close)
-        self.zeige(seite)
-        ui.titlebar(self)
-        self.focus_set()
-
-    def _build(self, name):
-        P = ui.px
-        # Kopfzeile: Titel und Dateiname links, welche Seiten gezeigt werden rechts -------------------------
-        head = tk.Frame(self, bg=ui.BG)
-        head.pack(fill="x", padx=P(24), pady=(P(16), P(14)))
-        actions = tk.Frame(head, bg=ui.BG)
-        actions.pack(side="right")              # zuerst einpacken: ein langer Dateiname wird gekürzt, statt sie
-        filt = ui.Segmented(actions, [(True, T("Seiten mit Text")), (False, T("Alle Seiten"))], self.var_nur,
-                            bg=ui.BG, command=self._filter_geaendert, pad=22)     # zu verdrängen
-        filt.pack(side="left")
-        ui.Tip(filt, T("„Seiten mit Text“ überspringt beim Blättern die Seiten ohne erkannten Text"))
-        titles = tk.Frame(head, bg=ui.BG)
-        titles.pack(side="left", fill="x", expand=True)
-        tk.Label(titles, text=T("Kontrollansicht"), font=ui.font(18, "bold", True), fg=ui.TEXT,
-                 bg=ui.BG).pack(anchor="w")
-        self.name_lbl = tk.Label(titles, text=name, font=ui.font(9), fg=ui.TEXT2, bg=ui.BG, anchor="w")
-        self.name_lbl.pack(fill="x")
-        ui.Tip(self.name_lbl, lambda: self._name_tip)
-        titles.bind("<Configure>", lambda e: self._name_kuerzen(e.width))
-
-        # Statuszeile (vor dem Inhalt einpacken, damit sie beim Verkleinern sichtbar bleibt) -----------------
-        self.status = tk.Label(self, text=self.hinweis, font=ui.font(9), fg=ui.TEXT2, bg=ui.BG, anchor="w")
-        self.status.pack(side="bottom", fill="x", padx=P(24), pady=(P(10), P(16)))
-
-        # Inhalt: die Seite (links) und ihr erkannter Text (rechts), je eine Karte mit Überschrift ------------
-        body = tk.Frame(self, bg=ui.BG)
-        body.pack(fill="both", expand=True, padx=P(24))
-        body.grid_columnconfigure(0, weight=1)
-        body.grid_rowconfigure(1, weight=1)
-        top = self._kopf(body, 0)
-        self.next_btn = ui.Button(top, T("Weiter ›"), lambda: self.blaettern(1))
-        self.next_btn.pack(side="right")
-        ui.Tip(self.next_btn, T("Nächste Seite (→ oder Bild↓; Ende: letzte)"))
-        self.prev_btn = ui.Button(top, T("‹ Zurück"), lambda: self.blaettern(-1))
-        self.prev_btn.pack(side="right", padx=(0, P(8)))
-        ui.Tip(self.prev_btn, T("Vorige Seite (← oder Bild↑; Pos1: erste)"))
-        self.seite_lbl = tk.Label(top, text="", font=ui.font(11, "bold", True), fg=ui.TEXT, bg=ui.BG)
-        self.seite_lbl.pack(side="left", padx=(P(2), 0))
-        blatt = ui.Card(body, pad=10)
-        blatt.grid(row=1, column=0, sticky="nsew")
-        self.canvas = tk.Canvas(blatt.body, bg=ui.CARD, highlightthickness=0, bd=0)
-        self.canvas.pack(fill="both", expand=True)
-        self.canvas.bind("<Configure>", self._groesse)
-        self.canvas.bind("<Motion>", self._maus)
-        self.canvas.bind("<Leave>", lambda e: self._markiere(None))
-        self.canvas.bind("<Button-1>", lambda e: self.focus_set())
-
-        top = self._kopf(body, 1)
-        self.copy_btn = ui.Button(top, T("Kopieren"), self.kopieren, kind="plain", size=9)
-        self.copy_btn.pack(side="right")
-        ui.Tip(self.copy_btn, T("Den ganzen erkannten Text dieser Seite kopieren. Einzelne Stellen markieren und mit Strg+C kopieren."))
-        tk.Label(top, text=T("Erkannter Text"), font=ui.font(11, "bold", True), fg=ui.TEXT,
-                 bg=ui.BG).pack(side="left", padx=(P(2), 0))
-        self.wort_lbl = tk.Label(top, text="", font=ui.font(9), fg=ui.TEXT2, bg=ui.BG)
-        self.wort_lbl.pack(side="left", padx=(P(8), 0), pady=(P(2), 0))
-        card = ui.Card(body, pad=14)
-        card.configure(width=P(310))
-        card.grid(row=1, column=1, sticky="nsew", padx=(P(16), 0))
-        self.scroll = ttk.Scrollbar(card.body, orient="vertical", style="Mac.Vertical.TScrollbar")
-        self.text = tk.Text(card.body, wrap="word", font=ui.font(10), relief="flat", bd=0, bg=ui.CARD, fg=ui.TEXT,
-                            highlightthickness=0, width=1, height=1, spacing1=ui.px(1), insertbackground=ui.TEXT,
-                            selectbackground=ui.SELECT, selectforeground=ui.TEXT, inactiveselectbackground=ui.SELECT,
-                            yscrollcommand=self._text_scroll)
-        self.scroll.configure(command=self.text.yview)
-        self.text.pack(side="left", fill="both", expand=True)
-        # schreibgeschützt, aber markier- und kopierbar (ein gesperrtes Textfeld bekommt sonst keinen Fokus)
-        self.text.bind("<Button-1>", lambda e: self.text.focus_set(), add="+")
-        self.text.bind("<Control-a>", lambda e: (self.text.tag_add("sel", "1.0", "end-1c"), "break")[1])
-
-    def _kopf(self, body, spalte):
-        """Überschriftzeile über einer der beiden Karten; beide gleich hoch, damit die Karten bündig beginnen."""
-        P = ui.px
-        top = tk.Frame(body, bg=ui.BG)
-        top.grid(row=0, column=spalte, sticky="ew", padx=(P(16) if spalte else 0, 0), pady=(0, P(6)))
-        tk.Frame(top, width=1, height=P(30), bg=ui.BG).pack(side="left")
-        return top
-
-    def _name_kuerzen(self, platz):
-        """Zu langen Dateinamen in der Mitte mit „…“ kürzen (die Endung bleibt); der ganze steht im Hinweis."""
-        text = ui.kuerzen(self.name, ui.font(9), platz - ui.px(4), mitte=True)
-        self._name_tip = self.name if text != self.name else ""
-        if self.name_lbl.cget("text") != text:
-            self.name_lbl.config(text=text)
-
-    def _text_scroll(self, first, last):
-        """Bildlaufleiste des Textes erst, wenn er länger als sein Feld ist. Ob sie wieder gehen kann, entscheidet
-        _scroll_neu bei jeder Seite und Größenänderung – nicht mitten im Umbruch, sonst ginge sie womöglich im
-        Wechsel auf und zu."""
-        if ((float(first) > 0.0 or float(last) < 1.0) and self.text.winfo_ismapped()
-                and not self.scroll.winfo_manager()):
-            self.scroll.pack(side="right", fill="y", before=self.text)
-        self.scroll.set(first, last)
-
-    def _scroll_neu(self):
-        if self.scroll.winfo_manager():
-            self.scroll.pack_forget()
-            self.update_idletasks()
-        self._text_scroll(*self.text.yview())
-
-    def kopieren(self):
-        """Den ganzen erkannten Text der Seite (in Lesereihenfolge) in die Zwischenablage legen."""
-        if not self.woerter:
-            self.bell()
-            return
-        self.clipboard_clear()
-        self.clipboard_append(lesetext(self.woerter))
-        self.status.config(text=T("Erkannter Text von Seite {seite} kopiert.", seite=self.seite + 1), fg=ui.TEXT2)
-
-    # ---------------------------------------------------------------- Seiten
-    def _anzahl(self, doc, s):
-        if s not in self.zahl:
-            self.zahl[s] = len(ocr_woerter(doc[s]))
-        return self.zahl[s]
-
-    def _anzahl_seite(self, s):
-        with pymupdf.open(self.pdf) as doc:
-            return self._anzahl(doc, s)
-
-    def _nachbar(self, richtung, von=None):
-        """Nächste zu zeigende Seite in richtung (±1) ab von (Vorgabe: aktuelle Seite); None: keine mehr."""
-        s = (self.seite if von is None else von) + richtung
-        with pymupdf.open(self.pdf) as doc:
-            while 0 <= s < self.n:
-                if not self.var_nur.get() or self._anzahl(doc, s):
-                    return s
-                s += richtung
-        return None
-
-    def _taste(self, e, fn):
-        if e.widget is not self.text:                 # im Textfeld bewegen die Tasten die Einfügemarke
-            fn()
-
-    def _springe(self, s):
-        if s is None:
-            self.bell()
-        elif s != self.seite:
-            self.zeige(s)
-
-    def blaettern(self, richtung):
-        self._springe(self._nachbar(richtung))
-
-    def _filter_geaendert(self):
-        if self.var_nur.get() and not self._anzahl_seite(self.seite):
-            s = self._nachbar(1)
-            s = s if s is not None else self._nachbar(-1)
-            if s is None:
-                self.var_nur.set(False)
-                self.hinweis = T(self.OHNE_TEXT)
-                self.status.config(text=self.hinweis, fg=ui.TEXT2)
-            else:
-                self.zeige(s)
-                return
-        self._knoepfe()
-
-    def _knoepfe(self):
-        self.prev_btn.config(state="normal" if self._nachbar(-1) is not None else "disabled")
-        self.next_btn.config(state="normal" if self._nachbar(1) is not None else "disabled")
-
-    def zeige(self, s):
-        """Seite s (ab 0) zeigen: Wörter der OCR-Ebene lesen, Text rechts füllen, Seite zeichnen."""
-        self.seite = s
-        with pymupdf.open(self.pdf) as doc:
-            self.woerter = ocr_woerter(doc[s])
-        self.zahl[s] = len(self.woerter)
-        self.seite_lbl.config(text=T("Seite {seite} von {n}", seite=s + 1, n=self.n))
-        self.wort_lbl.config(text=wort_zahl(len(self.woerter)))
-        self.text.config(state="normal")
-        self.text.delete("1.0", "end")
-        self.text.insert("1.0", lesetext(self.woerter) if self.woerter else
-                         T("Auf dieser Seite gibt es keinen erkannten Text."))
-        self.text.config(state="disabled", fg=ui.TEXT if self.woerter else ui.TEXT3)
-        self.copy_btn.config(state="normal" if self.woerter else "disabled")
-        self.status.config(text=self.hinweis, fg=ui.TEXT2)
-        self._knoepfe()
-        self._render()
-        self._scroll_neu()
-
-    # ---------------------------------------------------------------- Zeichnen
-    def _groesse(self, e=None):
-        if self._job:                                 # erst neu zeichnen, wenn die Größe eine Weile steht
-            self.after_cancel(self._job)
-        self._job = self.after(150, self._neu_zeichnen)
-
-    def _neu_zeichnen(self):
-        self._render()
-        self._scroll_neu()                            # das Textfeld ist mit dem Fenster höher oder flacher
-
-    def _render(self):
-        self._job = None
-        c = self.canvas
-        cw, ch = c.winfo_width(), c.winfo_height()
-        if cw < 40 or ch < 40:
-            return
-        m = ui.px(4)                                  # die Karte bringt ihren Rand schon mit
-        with pymupdf.open(self.pdf) as doc:
-            page = doc[self.seite]
-            zoom = max(0.05, min((cw - 2 * m) / page.rect.width, (ch - 2 * m) / page.rect.height))
-            # auf ganze Pixel: eine nur zum Teil bedeckte letzte Zeile wäre unter dunklen Folien ein heller Strich
-            bw, bh = max(1, int(page.rect.width * zoom)), max(1, int(page.rect.height * zoom))
-            mat = pymupdf.Matrix((bw - 0.01) / page.rect.width, (bh - 0.01) / page.rect.height)
-            png = page.get_pixmap(matrix=mat, alpha=False).tobytes("png")
-            dreh = page.rotation_matrix * mat         # Wortboxen ohne Drehung -> gedrehte, skalierte Seite
-        self.bild = tk.PhotoImage(data=base64.b64encode(png).decode("ascii"))   # ersetzt die vorige Seite
-        w, h = self.bild.width(), self.bild.height()
-        x0, y0 = (cw - w) // 2, (ch - h) // 2
-        c.delete("all")
-        c.create_rectangle(x0 - 1, y0 - 1, x0 + w, y0 + h, outline=ui.BORDER)
-        c.create_image(x0, y0, anchor="nw", image=self.bild)
-        self.boxen, self._hover = [], None
-        for wort, rect in self.woerter:
-            b = pymupdf.Rect(rect) * dreh
-            b.normalize()
-            box = (x0 + b.x0, y0 + b.y0, x0 + b.x1, y0 + b.y1)
-            item = c.create_rectangle(*box, outline=ui.ACCENT, width=1, tags=("wort",))
-            self.boxen.append((box, wort, item))
-
-    def _maus(self, e):
-        treffer, flaeche = None, None
-        for i, ((x0, y0, x1, y1), _, _) in enumerate(self.boxen):
-            if x0 - 1 <= e.x <= x1 + 1 and y0 - 1 <= e.y <= y1 + 1:
-                f = (x1 - x0) * (y1 - y0)
-                if flaeche is None or f < flaeche:  # bei überlappenden Boxen die kleinste
-                    treffer, flaeche = i, f
-        self._markiere(treffer)
-
-    def _markiere(self, i):
-        if i == self._hover:
-            return
-        if self._hover is not None and self._hover < len(self.boxen):
-            self.canvas.itemconfigure(self.boxen[self._hover][2], outline=ui.ACCENT, width=1)
-        self._hover = i
-        if i is None:
-            self.status.config(text=self.hinweis, fg=ui.TEXT2)
-            return
-        _, wort, item = self.boxen[i]
-        self.canvas.itemconfigure(item, outline=ui.ORANGE, width=2)
-        self.canvas.tag_raise(item)
-        self.status.config(text=T("Wort {i} von {n}: „{wort}“", i=i + 1, n=len(self.boxen), wort=wort), fg=ui.TEXT)
-
-    def close(self):
-        if self.app.kontrolle is self:
-            self.app.kontrolle = None
         self.destroy()
 
 
@@ -2004,6 +1448,8 @@ def batch(ziel, dateien, genau="normal", fraktur="auto", formeln=False, vl=False
             if target != plain:
                 log.write("  " + T("Hinweis: {name} gibt es in diesem Lauf schon, Ergebnis: {neu}", name=plain.name, neu=target.name) + "\n")
             try:
+                if grund := unlesbar(f):
+                    raise engine.OcrError(grund)
                 n, w = engine.process_pdf(f, target, log=log.write, fast=genau == "schnell", folien=genau == "maximal", fraktur=fraktur,
                                           formeln=formeln, vl=vl, sitzung=sitzung)
                 log.write("  " + T("✔ {seiten}, {woerter}", seiten=Tn(n, "{n} Seite", "{n} Seiten"), woerter=wort_zahl(w)) + "\n")
@@ -2018,6 +1464,8 @@ def batch(ziel, dateien, genau="normal", fraktur="auto", formeln=False, vl=False
 
 def main():
     args = sys.argv[1:]
+    if args[:1] == ["--arbeiter"]:                  # vom Fenster gestartet: erkennt für es (arbeiter.py)
+        arbeiter.main()
     if args[:1] in (["--batch"], ["--laden"], ["--download"], ["--hilfe"], ["--help"]):
         sprache.waehle(load_settings()["sprache"])
         if args[0] in ("--laden", "--download"):
