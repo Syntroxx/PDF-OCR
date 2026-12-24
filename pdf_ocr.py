@@ -10,7 +10,7 @@ Fehlt ein Teil (PaddleOCR, Formeln, Handschrift mit Grafikkarte), lädt ihn die 
 Texte stehen hier auf Deutsch und laufen durch T() (sprache.py, Englisch in texte_en.py).
 """
 
-__version__ = "2.2.0"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
+__version__ = "2.2.1"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
 
 import atexit
 import ctypes
@@ -128,6 +128,16 @@ def remove_stale_workdirs(days=7):
                 shutil.rmtree(d, ignore_errors=True)
         except OSError:
             pass
+
+
+def raeume_weg(ordner, sekunden=15):
+    """Zwischenordner löschen; eben beendete Prozesse halten ihre Dateien manchmal noch einen Augenblick fest"""
+    ende = time.time() + sekunden
+    while ordner.exists():
+        shutil.rmtree(ordner, ignore_errors=True)
+        if time.time() > ende:
+            break
+        time.sleep(0.1)
 
 
 def count_pages(path):
@@ -286,12 +296,13 @@ class App(tk.Tk):
         self.items = {}                 # iid -> dict(src, rel, pages, status, result, words, secs, exported, …)
         remove_stale_workdirs()
         self.workdir = Path(tempfile.mkdtemp(prefix="pdf-ocr-"))
-        atexit.register(shutil.rmtree, self.workdir, True)
+        atexit.register(raeume_weg, self.workdir)
+        (self.workdir / "tmp").mkdir()
         self.running = False
         self.progress_text, self.activity, self.activity_name = "", [], ""   # für Statuszeile und Details
         self.cancel_event = threading.Event()
         self.msgs = queue.Queue()
-        self.arbeiter = Arbeiter()      # der Prozess, der erkennt
+        self.arbeiter = Arbeiter(self.workdir / "tmp")                # der Prozess, der erkennt
         self.counter, self.ungezaehlt = 0, []       # ungezaehlt: Dateien, deren Seiten noch zu zählen sind
         self.var_rotate = tk.BooleanVar(value=self.settings["auto_rotate"])
         self.var_open = tk.BooleanVar(value=self.settings["open_folder"])
@@ -1490,12 +1501,13 @@ class App(tk.Tk):
                 T("Beenden?"), T("„{name}“ wird noch geladen. Trotzdem beenden?\n\nBeim nächsten Mal geht es dort weiter, wo es aufgehört hat.",
                                  name=T(teile.NAMEN[self.teil_aktiv]))):
             return
+        self.store_settings()                               # merkt sich auch, was noch zu laden ist
+        self.withdraw()                                     # sofort weg; der Rest kann einen Augenblick dauern
         self.cancel_event.set()
         self.teil_abbruch.set()
         self.arbeiter.beende()
         if self.teil_thread:
             self.teil_thread.join(3)                        # er beendet auch den Paketinstaller
-        self.store_settings()                               # merkt sich auch, was noch zu laden ist
         self.destroy()
 
 

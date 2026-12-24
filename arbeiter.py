@@ -34,9 +34,12 @@ class Unerwartet(Exception):
 
 class Arbeiter:
     """Der Prozess, aus Sicht des Fensters. Er startet bei Bedarf (oder im Voraus mit starte), bleibt für weitere Läufe und wird
-    ersetzt, wenn er ausfällt. Lässt er sich gar nicht starten, wird hier im Prozess erkannt."""
+    ersetzt, wenn er ausfällt. Lässt er sich gar nicht starten, wird hier im Prozess erkannt.
+    tmp: Ordner für seine Zwischendateien (Bilder der Seiten). Wird er hart beendet, räumt er sie nicht selbst weg; dann löscht sie, wer den
+    Ordner angelegt hat."""
 
-    def __init__(self):
+    def __init__(self, tmp=None):
+        self.umgebung = dict(os.environ, **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(tmp))) if tmp else None
         self.proc, self.hier, self.sitzung = None, False, None
         self.abbruch, self.sperre = threading.Event(), threading.Lock()
 
@@ -46,7 +49,7 @@ class Arbeiter:
                 return
             try:
                 self.proc = subprocess.Popen(BEFEHL, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                             creationflags=engine.NO_WINDOW)
+                                             creationflags=engine.NO_WINDOW, env=self.umgebung)
                 self.proc.bereit = False
             except OSError:
                 self.proc, self.hier = None, True
