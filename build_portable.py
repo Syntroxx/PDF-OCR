@@ -38,7 +38,7 @@ FRAKTUR_MODELLE = ("frak2021", "german_print", "deu_latf")   # wie engine.FRAKTU
 VERSION = re.search(r'^__version__ = "(\d+\.\d+\.\d+)"', (HERE / "pdf_ocr.py").read_text(encoding="utf-8"),
                     re.M)[1]                                  # wie pdf_ocr.__version__ (ohne es zu laden)
 NAME = "PDF-OCR"
-SOURCES = ["pdf_ocr.py", "engine.py", "folienmodus.py", "paddle_leser.py", "vl_leser.py", "teile.py", "lexicon.py",
+SOURCES = ["pdf_ocr.py", "engine.py", "folienmodus.py", "paddle_leser.py", "vl_leser.py", "teile.py", "aktualisieren.py", "lexicon.py",
            "sprache.py", "texte_en.py", "arbeiter.py", "vorschau.py", "einstellungen.py", "oberflaeche.py", "windrop.py", "build_portable.py", "installer.iss", "installer.png",
            "paddle_einrichten.cmd", "paddle_versionen.txt"]
 RELEASES = "https://github.com/Syntroxx/PDF-OCR/releases/download/"

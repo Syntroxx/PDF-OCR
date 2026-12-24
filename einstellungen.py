@@ -7,6 +7,7 @@ import webbrowser
 
 from PIL import Image, ImageTk
 
+import aktualisieren
 import engine
 import oberflaeche as ui
 import teile
@@ -186,6 +187,9 @@ class Einstellungen(tk.Frame):
             pass
         self._text(kopf, "PDF-OCR", 20, ui.TEXT, titel=True).pack(anchor="w")
         self._text(kopf, T("Version {version}", version=self.app.version), 14).pack(anchor="w")
+        self.update_feld = tk.Frame(s, bg=ui.BG)
+        self.update_feld.pack(fill="x", pady=(0, P(16)))
+        self.update_schreiben()
         self._text(s, T("Macht gescannte PDFs durchsuchbar. Alles läuft auf diesem Rechner, nichts wird hochgeladen."), 14, ui.TEXT).pack(anchor="w", pady=(0, P(12)))
         anleitung = "README.txt" if aktiv() == "en" else "LIESMICH.txt"
         for text, ziel in ((T("Anleitung"), anleitung), (T("Lizenzen"), "LICENSES.txt"), (T("Projektseite auf GitHub"), PROJEKT),
@@ -194,6 +198,46 @@ class Einstellungen(tk.Frame):
                 ziel = next((p for p in (engine.HERE / ziel, engine.HERE / "docs" / ziel) if p.is_file()), None)
             if ziel:
                 ui.Button(s, text, lambda z=ziel: self._oeffne(z), kind="flach", icon_name="extern").pack(anchor="w", pady=P(1))
+
+    def update_schreiben(self):
+        """Neue Version: danach suchen, was sie bringt, laden und einspielen (Zustand in app.neuversion)"""
+        P, app, u, feld = ui.px, self.app, self.app.neuversion, self.update_feld
+        for w in feld.winfo_children():
+            w.destroy()
+        if not u.fund:
+            reihe = tk.Frame(feld, bg=ui.BG)
+            reihe.pack(anchor="w")
+            knopf = ui.Button(reihe, T("Nach Updates suchen"), app.update_suchen)
+            knopf.sperre(u.art == "sucht")
+            knopf.pack(side="left")
+            self.update_lbl = self._text(reihe, {"sucht": T("Suche …"), "aktuell": T("Das ist die neueste Version.")}.get(u.art, u.text))
+            self.update_lbl.pack(side="left", padx=(P(12), 0))
+            return
+        karte = ui.Card(feld)
+        karte.pack(fill="x")
+        self._text(karte.body, T("Version {version} ist da", version=u.fund.version), 14, ui.TEXT, titel=True).pack(fill="x")
+        for punkt in aktualisieren.neues(u.fund):
+            zeile = tk.Frame(karte.body, bg=ui.CARD)
+            zeile.pack(fill="x", pady=(P(4), 0))
+            self._text(zeile, "•").pack(side="left", anchor="n", padx=(0, P(8)))
+            lbl = self._text(zeile, punkt)
+            lbl.pack(side="left", fill="x", expand=True)
+            lbl.bind("<Configure>", lambda e, w=lbl: w.config(wraplength=max(1, e.width)))
+        portabel = not app.update_moeglich()
+        self.update_lbl = self._text(karte.body, u.text or (
+            T("Diese Fassung ist nicht mit dem Installer eingerichtet. Auf der Projektseite liegen der Installer und die portable ZIP.") if portabel else
+            T("Lädt {menge}, schließt PDF-OCR kurz und öffnet es wieder. Einstellungen und Module bleiben.", menge=teile.menge(u.fund.groesse))))
+        self.update_lbl.pack(fill="x", pady=(P(12), 0))
+        reihe = tk.Frame(karte.body, bg=ui.CARD)
+        reihe.pack(anchor="w", pady=(P(10), 0))
+        if u.art == "laedt":
+            ui.Button(reihe, T("Abbrechen"), app.update_abbrechen).pack(side="left")
+        elif not portabel:
+            ui.Button(reihe, T("Installieren") if u.art == "bereit" else T("Jetzt aktualisieren"), app.update_einspielen if u.art == "bereit" else app.update_laden,
+                      kind="akzent").pack(side="left")
+        ui.Button(reihe, T("Zur Projektseite"), lambda: self._oeffne(u.fund.seite), kind="akzent" if portabel else "flach", icon_name="extern").pack(
+            side="left", padx=(0 if portabel else P(8), 0))
+        karte.body.bind("<Configure>", lambda e: [w.config(wraplength=max(1, e.width)) for w in karte.body.winfo_children() if isinstance(w, tk.Label)])
 
     @staticmethod
     def _oeffne(ziel):

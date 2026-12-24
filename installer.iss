@@ -87,6 +87,8 @@ Name: "{autodesktop}\{#Name}"; Filename: "{app}\{#Name}.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\{#Name}.exe"; Description: "{cm:LaunchProgram,{#Name}}"; Flags: nowait postinstall skipifsilent
+; Vom Programm gestartet, um es zu aktualisieren (aktualisieren.py): danach wieder öffnen
+Filename: "{app}\{#Name}.exe"; Parameters: "--aktualisiert"; Check: NeuStarten; Flags: nowait
 
 [UninstallDelete]
 ; Was das Programm selbst angelegt hat
@@ -98,6 +100,28 @@ Type: filesandordirs; Name: "{app}\entfernt"
 Type: files; Name: "{app}\erststart.json"
 
 [Code]
+function OpenProcess(Zugriff: DWORD; Erben: BOOL; Nummer: DWORD): THandle; external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(Griff: THandle; Ms: DWORD): DWORD; external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(Griff: THandle): BOOL; external 'CloseHandle@kernel32.dll stdcall';
+
+{ Aus dem Programm heraus aktualisiert (/WARTE=Prozessnummer): erst anfangen, wenn es zu ist }
+function InitializeSetup: Boolean;
+var
+  Griff: THandle;
+begin
+  Griff := OpenProcess($00100000, False, StrToIntDef(ExpandConstant('{param:WARTE|0}'), 0));      { SYNCHRONIZE }
+  if Griff <> 0 then begin
+    WaitForSingleObject(Griff, 60000);
+    CloseHandle(Griff);
+  end;
+  Result := True;
+end;
+
+function NeuStarten: Boolean;
+begin
+  Result := ExpandConstant('{param:NEUSTART|0}') = '1';
+end;
+
 function HatNvidia: Boolean;
 begin
   Result := FileExists(ExpandConstant('{sys}\nvidia-smi.exe'));

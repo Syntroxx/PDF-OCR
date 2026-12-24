@@ -32,6 +32,27 @@ EN = {
     "{teil} ließ sich nicht laden: {grund}": "{teil} could not be downloaded: {grund}",
     "Zu den Modulen in den Einstellungen": "Go to the modules in the settings",
     "{name} wird entfernt …": "Removing {name} …",
+    # ---- Neue Version
+    "Nach Updates suchen": "Check for updates",
+    "Suche …": "Checking …",
+    "Das ist die neueste Version.": "This is the latest version.",
+    "Version {version} ist da": "Version {version} is available",
+    "Diese Fassung ist nicht mit dem Installer eingerichtet. Auf der Projektseite liegen der Installer und die portable ZIP.":
+        "This copy was not set up with the installer. You can find the installer and the portable ZIP on the project page.",
+    "Lädt {menge}, schließt PDF-OCR kurz und öffnet es wieder. Einstellungen und Module bleiben.":
+        "Downloads {menge}, closes PDF-OCR briefly and opens it again. Your settings and modules stay.",
+    "Jetzt aktualisieren": "Update now",
+    "Installieren": "Install",
+    "Zur Projektseite": "Go to project page",
+    "{stand} geladen": "{stand} downloaded",
+    "Update": "Update",
+    "Zum Update in den Einstellungen": "Go to the update in the settings",
+    "Version {version} ist geladen. PDF-OCR schließt sich dafür kurz.": "Version {version} is downloaded. Installing it closes PDF-OCR briefly.",
+    "Der Installer lässt sich nicht starten: {grund}": "The installer could not be started: {grund}",
+    "PDF-OCR ist jetzt auf Version {version}.": "PDF-OCR is now version {version}.",
+    "GitHub antwortet gerade nicht (Fehler {code}). Bitte später noch einmal versuchen.": "GitHub is not responding (error {code}). Please try again later.",
+    "Keine Verbindung zu GitHub. Bitte die Internetverbindung prüfen.": "Could not reach GitHub. Please check your internet connection.",
+    "Die Antwort von GitHub ist unverständlich. Bitte auf der Projektseite nachsehen.": "GitHub sent an unexpected answer. Please check the project page.",
     # ---- Module
     "Module": "Modules",
     "PDF-OCR liest auch ohne diese Module, dann nur mit Tesseract. Entfernte lassen sich jederzeit wieder laden.":

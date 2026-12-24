@@ -3,7 +3,7 @@ PDF-OCR @VERSION@
 
 Macht gescannte PDFs durchsuchbar: Das Programm legt eine unsichtbare Textebene über die Seiten, sodass sich der Text suchen,
 markieren und kopieren lässt. Das Aussehen der Seiten und das Original bleiben unverändert. Alles läuft auf diesem Rechner;
-das Internet braucht das Programm nur, um Module zu laden.
+ins Internet geht das Programm nur, um Module zu laden und wenn man nach Updates sucht.
 
 
 Benutzen
@@ -38,6 +38,12 @@ Module
   PaddleOCR (@FOLIEN_LADEN@), Formeln (@FORMELN_LADEN@) und Handschrift (10 GB) wählt man bei der Installation oder lädt sie später in den
   Einstellungen unter "Module". Dort steht auch, wie viel Platz sie belegen, und dort lassen sie sich wieder entfernen. Ein
   unterbrochener Download geht beim nächsten Start weiter. In der portablen ZIP liegen PaddleOCR und Formeln schon bei.
+
+
+Updates
+
+  Einstellungen, "Info", "Nach Updates suchen". Gibt es eine neue Version, lädt und installiert das Programm sie auf Knopfdruck und
+  öffnet sich danach wieder; Einstellungen und Module bleiben. Bei der portablen ZIP führt der Knopf zur Projektseite.
 
 
 Eigene Wörter

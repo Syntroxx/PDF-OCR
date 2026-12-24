@@ -3,7 +3,7 @@ PDF-OCR @VERSION@
 
 Makes scanned PDFs searchable: the program puts an invisible text layer over the pages so that you can search, select and
 copy the text. The pages look the same as before and the original file is not changed. Everything runs on this computer;
-the internet is only needed to download modules.
+the program only goes online to download modules and when you check for updates.
 
 
 How to use it
@@ -38,6 +38,12 @@ Modules
   Choose PaddleOCR (@FOLIEN_LADEN@), formulas (@FORMELN_LADEN@) and handwriting (10 GB) during setup, or download them later in the settings
   under "Modules". That page also shows how much space they use and lets you remove them again. An interrupted download continues the
   next time you start the program. The portable ZIP already contains PaddleOCR and formulas.
+
+
+Updates
+
+  Settings, "Info", "Check for updates". If there is a new version, the program downloads and installs it at the press of a button and
+  opens again afterwards; your settings and modules stay. With the portable ZIP, the button leads to the project page.
 
 
 Your own words

@@ -10,7 +10,7 @@ Fehlt ein Teil (PaddleOCR, Formeln, Handschrift mit Grafikkarte), lädt ihn die 
 Texte stehen hier auf Deutsch und laufen durch T() (sprache.py, Englisch in texte_en.py).
 """
 
-__version__ = "2.3.0"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
+__version__ = "2.4.0"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
 
 import atexit
 import ctypes
@@ -29,9 +29,11 @@ import tkinter as tk
 import traceback
 from pathlib import Path
 from tkinter import filedialog, messagebox
+from types import SimpleNamespace
 
 import pymupdf
 
+import aktualisieren
 import arbeiter
 import engine
 import folienmodus
@@ -318,6 +320,8 @@ class App(tk.Tk):
         self.teil_text, self.teil_schlange, self.teil_aktiv, self.teil_anteil = {}, [], None, 0.0
         self.teil_abbruch, self.teil_thread = threading.Event(), None
         self.modul_groesse, self.modul_weg = {}, None          # belegter Platz, soweit gezählt; Modul, das gerade gelöscht wird
+        # Neue Version. art: "" (nicht gesucht), sucht, aktuell, fehler, da, laedt oder bereit (geladen); text: Fehler oder wie weit das Laden ist
+        self.neuversion = SimpleNamespace(art="", fund=None, text="", anteil=0.0, setup=None, abbruch=threading.Event())
         self.var_vl.trace_add("write", lambda *a: self._stufen_neu())
         if teile.ENTFERNT.is_dir():                            # beim letzten Mal nicht zu Ende gelöscht
             threading.Thread(target=teile.raeume_auf, daemon=True).start()
@@ -452,8 +456,8 @@ class App(tk.Tk):
         self.log_btn = ui.Button(zeile, T("Details"), self.toggle_log, kind="flach", size=12, hoehe=26)
         self.log_btn.pack(side="right")                         # zuerst einpacken, damit ein langer Status ihn nicht verdrängt
         ui.Tip(self.log_btn, T("Protokoll und was gerade in Arbeit ist"))
-        self.lade_btn = ui.Button(zeile, "", lambda: self.zeige_einstellung("module"), kind="flach", size=12, hoehe=26)      # nur, solange ein Modul lädt
-        ui.Tip(self.lade_btn, T("Zu den Modulen in den Einstellungen"))
+        self.lade_btn = ui.Button(zeile, "", lambda: self.zeige_einstellung("module" if self.teil_aktiv or self.modul_weg else "info"), kind="flach", size=12, hoehe=26)
+        ui.Tip(self.lade_btn, lambda: T("Zu den Modulen in den Einstellungen") if self.teil_aktiv or self.modul_weg else T("Zum Update in den Einstellungen"))
         self.progress = ui.Progress(zeile)
         self.progress.pack(side="right", padx=P(12))
         self.progress.show(False)                               # nur während der Erkennung zu sehen
@@ -634,7 +638,7 @@ class App(tk.Tk):
 
     def modul_entfernen(self, name):
         """Nach Rückfrage löschen, samt der Module, die es brauchen. Für das Programm ist es sofort weg, der Platz wird im Hintergrund frei."""
-        if self.running or self.teil_schlange or self.modul_weg:
+        if self._beschaeftigt():
             self.meldung.zeige(T("Das geht erst, wenn nichts mehr erkannt, geladen oder entfernt wird."), dauer=6000)
             return
         betroffen = [name, *teile.abhaengige(name)]
@@ -770,6 +774,79 @@ class App(tk.Tk):
                 ui.ueberblenden(self, lambda: self._umbauen(ui.IS_DARK))
         self._teil_naechster()
         self._laden_zeigen()
+
+    # ------------------------------------------------------------------ Neue Version
+    @staticmethod
+    def update_moeglich():
+        return aktualisieren.eingerichtet()
+
+    def _update_ist(self, art, **werte):
+        """Neuer Zustand; zeigt ihn in den Einstellungen und, solange geladen wird, in der Statuszeile"""
+        u = self.neuversion
+        u.art, u.text = art, werte.pop("text", "")
+        u.__dict__.update(werte)
+        self.sett.update_schreiben()
+        self._laden_zeigen()
+        if art == "bereit":
+            if self.in_einstellungen and self.sett.rubrik == "info" and not self._beschaeftigt():
+                self.update_einspielen()
+            else:                                               # inzwischen mit etwas anderem beschäftigt: nicht einfach schließen
+                self.meldung.zeige(T("Version {version} ist geladen. PDF-OCR schließt sich dafür kurz.", version=u.fund.version), dauer=None,
+                                   aktionen=[(T("Installieren"), self.update_einspielen)])
+
+    def update_suchen(self):
+        self._update_ist("sucht")
+
+        def arbeit():
+            try:
+                fund = aktualisieren.suche(__version__)
+                self.msgs.put(("update", "da" if fund else "aktuell", dict(fund=fund)))
+            except teile.Fehler as e:
+                self.msgs.put(("update", "fehler", dict(text=str(e))))
+        threading.Thread(target=arbeit, daemon=True).start()
+
+    def update_laden(self):
+        fund, abbruch = self.neuversion.fund, threading.Event()
+        self._update_ist("laedt", abbruch=abbruch, anteil=0.0)
+        zuletzt = [0.0]
+
+        def melde(text, anteil):
+            if time.monotonic() - zuletzt[0] > 0.1 or anteil >= 1:
+                zuletzt[0] = time.monotonic()
+                self.msgs.put(("update_stand", text, anteil))
+
+        def arbeit():
+            try:
+                self.msgs.put(("update", "bereit", dict(setup=aktualisieren.lade(fund, melde, abbruch.is_set))))
+            except teile.Abgebrochen:
+                pass
+            except (teile.Fehler, OSError) as e:
+                self.msgs.put(("update", "da", dict(text=str(e))))
+        threading.Thread(target=arbeit, daemon=True).start()
+
+    def update_abbrechen(self):
+        self.neuversion.abbruch.set()
+        self._update_ist("da")
+
+    def update_einspielen(self):
+        """Den geladenen Installer starten und Platz machen"""
+        if self._beschaeftigt():
+            self.meldung.zeige(T("Das geht erst, wenn nichts mehr erkannt, geladen oder entfernt wird."), dauer=6000)
+        elif self._darf_schliessen():
+            try:
+                aktualisieren.starte(self.neuversion.setup)
+            except OSError as e:                                # etwa vom Virenschutz verhindert
+                self._update_ist("da", text=T("Der Installer lässt sich nicht starten: {grund}", grund=e))
+                return
+            self._schliessen()
+
+    def nach_update(self):
+        """Der erste Start nach dem Einspielen"""
+        threading.Thread(target=raeume_weg, args=(aktualisieren.ordner(), 60), daemon=True).start()        # der Installer endet gerade erst
+        self.meldung.zeige(T("PDF-OCR ist jetzt auf Version {version}.", version=__version__), dauer=12000)
+
+    def _beschaeftigt(self):
+        return bool(self.running or self.teil_schlange or self.modul_weg)
 
     @staticmethod
     def check_setup():
@@ -1191,6 +1268,13 @@ class App(tk.Tk):
                 self._laden_zeigen()
                 self.meldung.zeige(T("{modul} ist entfernt, {menge} sind wieder frei.", modul=T(LADE_NAMEN[val[0]]), menge=teile.menge(val[1])) if val[1]
                                    else T("{modul} ist entfernt.", modul=T(LADE_NAMEN[val[0]])))
+            elif kind == "update":
+                self._update_ist(val[0], **val[1])
+            elif kind == "update_stand":
+                if self.neuversion.art == "laedt":              # (nicht mehr, wenn gerade abgebrochen)
+                    self.neuversion.text, self.neuversion.anteil = val
+                    self.sett.update_lbl.config(text=T("{stand} geladen", stand=val[0]))
+                    self._laden_zeigen()
             elif kind == "progress":
                 done, total, eta = val
                 self.progress.set(done, max(total, 1))
@@ -1216,10 +1300,11 @@ class App(tk.Tk):
         self.sett.stand_schreiben(name)
 
     def _laden_zeigen(self):
-        """In der Statuszeile: welches Modul gerade geladen oder gelöscht wird"""
-        if self.teil_aktiv or self.modul_weg:
+        """In der Statuszeile: welches Modul gerade geladen oder gelöscht wird, sonst das Update"""
+        if self.teil_aktiv or self.modul_weg or self.neuversion.art == "laedt":
             self.lade_btn.config(text=T("{name} wird geladen · {prozent}", name=T(LADE_NAMEN[self.teil_aktiv]), prozent=prozent(self.teil_anteil)) if self.teil_aktiv
-                                 else T("{name} wird entfernt …", name=T(LADE_NAMEN[self.modul_weg])))
+                                 else T("{name} wird entfernt …", name=T(LADE_NAMEN[self.modul_weg])) if self.modul_weg
+                                 else T("{name} wird geladen · {prozent}", name=T("Update"), prozent=prozent(self.neuversion.anteil)))
             if not self.lade_btn.winfo_manager():
                 self.lade_btn.pack(side="right", after=self.log_btn)
         else:
@@ -1491,16 +1576,23 @@ class App(tk.Tk):
         save_settings(self.settings)
 
     def on_close(self):
+        if self._darf_schliessen():
+            self._schliessen()
+
+    def _darf_schliessen(self):
+        """Nachfragen, wenn beim Schließen etwas verloren ginge"""
         if self.running and not messagebox.askyesno(T("Beenden?"), T("Die Texterkennung läuft noch. Trotzdem beenden?")):
-            return
+            return False
         unexported = [it for it in self.items.values() if it["status"] == DONE and not it["exported"]]
         if unexported and not messagebox.askyesno(
                 T("Beenden?"), unexported_text(len(unexported)) + " " + T("Trotzdem beenden?")):
-            return
-        if self.teil_aktiv and not messagebox.askyesno(
-                T("Beenden?"), T("„{name}“ wird noch geladen. Trotzdem beenden?\n\nBeim nächsten Mal geht es dort weiter, wo es aufgehört hat.",
-                                 name=T(teile.NAMEN[self.teil_aktiv]))):
-            return
+            return False
+        return not self.teil_aktiv or messagebox.askyesno(
+            T("Beenden?"), T("„{name}“ wird noch geladen. Trotzdem beenden?\n\nBeim nächsten Mal geht es dort weiter, wo es aufgehört hat.",
+                             name=T(teile.NAMEN[self.teil_aktiv])))
+
+    def _schliessen(self):
+        self.neuversion.abbruch.set()
         self.store_settings()                               # merkt sich auch, was noch zu laden ist
         self.withdraw()                                     # sofort weg; der Rest kann einen Augenblick dauern
         self.cancel_event.set()
@@ -1594,6 +1686,8 @@ def main():
     dropped = [a for a in args if Path(a).exists()]
     if dropped:                       # Dateien/Ordner auf die .exe gezogen
         app.add_paths(dropped)
+    if "--aktualisiert" in args:
+        app.nach_update()
     app.mainloop()
 
 
