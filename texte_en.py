@@ -65,6 +65,7 @@ EN = {
     "Vorige Seite (Pfeil links)": "Previous page (left arrow)",
     "Nächste Seite (Pfeil rechts)": "Next page (right arrow)",
     "Verkleinern (Strg+Minus)": "Zoom out (Ctrl+minus)",
+    "An die Fensterbreite anpassen (Strg+0)": "Fit to window width (Ctrl+0)",
     "Vergrößern (Strg+Plus)": "Zoom in (Ctrl+plus)",
     "Größe der Seite": "Page size",
     "Fensterbreite": "Fit width",

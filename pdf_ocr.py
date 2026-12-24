@@ -10,7 +10,7 @@ Fehlt ein Teil (PaddleOCR, Formeln, Handschrift mit Grafikkarte), lädt ihn die 
 Texte stehen hier auf Deutsch und laufen durch T() (sprache.py, Englisch in texte_en.py).
 """
 
-__version__ = "2.2.1"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
+__version__ = "2.3.0"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
 
 import atexit
 import ctypes
@@ -73,7 +73,7 @@ def _mit_vorgaben(vorgaben, werte):
     """Gespeicherte Werte über die Vorgaben legen; Unbekanntes und Werte anderer Art (von Hand verändert, andere Version) fallen weg"""
     def passt(k, v):
         if k == "zoom":
-            return v in ("breite", "seite") or type(v) is int and 10 <= v <= 1000
+            return v in ("breite", "fenster", "seite") or type(v) is int and 10 <= v <= 1000
         return v in (None, True, False) if vorgaben[k] is None else type(v) is type(vorgaben[k])
     return {k: werte[k] if k in werte and passt(k, werte[k]) else v for k, v in vorgaben.items()}
 
@@ -347,7 +347,7 @@ class App(tk.Tk):
                         ("<Control-k>", lambda: self._ansicht(self.vorschau.schalte_woerter)), ("<Control-t>", lambda: self._ansicht(self.vorschau.schalte_text)),
                         ("<Control-plus>", lambda: self.vorschau.zoomen(1)), ("<Control-KP_Add>", lambda: self.vorschau.zoomen(1)),
                         ("<Control-minus>", lambda: self.vorschau.zoomen(-1)), ("<Control-KP_Subtract>", lambda: self.vorschau.zoomen(-1)),
-                        ("<Control-Key-0>", lambda: self.vorschau.setze_zoom("breite"))):
+                        ("<Control-Key-0>", lambda: self.vorschau.setze_zoom("fenster"))):
             self.bind(seq, lambda e, fn=fn: fn())
         windrop.enable(self, lambda files: self.msgs.put(("drop", files)))
         problems = self.check_setup()

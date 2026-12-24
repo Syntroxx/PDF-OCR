@@ -9,6 +9,7 @@ lesen sie beim Erzeugen bzw. Zeichnen, die Oberfläche wird danach neu aufgebaut
 rechnet sie auf die Skalierung des Bildschirms um.
 """
 
+import collections
 import ctypes
 import os
 import sys
@@ -265,11 +266,22 @@ def abbrechen(widget, job):
             pass
 
 
-def animiere(widget, name, von, bis, ms, schritt, kurve=bremsend, fertig=None):
+def im_takt(widget, fn):
+    """fn zum nächsten Bild des Bildschirms aufrufen, nachdem Tk gemalt hat, was sich geändert hat. Der Zeitgeber von Windows (nach) schafft nur
+    rund 30 Bilder je Sekunde; nur für kurze Bewegungen, denn gewartet wird hier."""
+    widget.update_idletasks()
+    try:
+        gewartet = ctypes.windll.dwmapi.DwmFlush() == 0
+    except (AttributeError, OSError):
+        gewartet = False
+    return nach(widget, 0 if gewartet else BILD_MS, fn)
+
+
+def animiere(widget, name, von, bis, ms, schritt, kurve=bremsend, fertig=None, takt=False):
     """Bewegung von „von“ nach „bis“ in ms Millisekunden: schritt(wert) zeichnet jedes Einzelbild, fertig() läuft am
     Ende. Nach der Uhr, nicht nach Einzelbildern – ist die Oberfläche beschäftigt, fallen Bilder aus, die Dauer
     bleibt. Eine neue Bewegung gleichen Namens am selben widget löst die laufende ab (sie beginnt dann sinnvollerweise
-    beim gerade gezeigten Wert)."""
+    beim gerade gezeigten Wert). takt: im Takt des Bildschirms (im_takt)."""
     stoppe(widget, name)
     jobs = widget.__dict__.setdefault("_bewegungen", {})
     t0 = time.perf_counter()
@@ -280,6 +292,14 @@ def animiere(widget, name, von, bis, ms, schritt, kurve=bremsend, fertig=None):
         schritt(von + (bis - von) * kurve(t))
         if t < 1.0:
             jobs[name] = nach(widget, BILD_MS, bild)
+            if takt:
+                notfalls = jobs[name]
+                job = im_takt(widget, bild)
+                abbrechen(widget, notfalls)
+                if jobs.get(name) == notfalls:
+                    jobs[name] = job
+                else:                                           # beim Malen hat etwas anderes diese Bewegung beendet oder abgelöst
+                    abbrechen(widget, job)
         elif fertig:
             fertig()
     try:
@@ -383,7 +403,10 @@ def icon(name, size, color=None, fraction=None):
     img = Image.new("RGBA", (n, n), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     lw, innen = max(SS, int(n * 0.08)), _rgba(BG)
-    if name == "wait":
+    if name == "breite":                                        # ↔ zwischen zwei Rändern; die Symbolschrift hat nichts Passendes
+        for linie_ in ([(1, 3), (1, 13)], [(15, 3), (15, 13)], [(3.6, 8), (12.4, 8)], [(6, 5.4), (3.4, 8), (6, 10.6)], [(10, 5.4), (12.6, 8), (10, 10.6)]):
+            d.line([(x * n / 16, y * n / 16) for x, y in linie_], fill=_rgba(color), width=round(n / 15), joint="curve")
+    elif name == "wait":
         d.ellipse((lw, lw, n - lw, n - lw), outline=_rgba(TEXT3), width=lw)
     elif name == "run":
         kreis = (lw, lw, n - lw, n - lw)
@@ -427,9 +450,10 @@ class _Element(tk.Canvas):
         super().__init__(parent, width=w, height=h, highlightthickness=0, bd=0, bg=bg or parent.cget("bg"), takefocus=1)
         self.w, self.h = w, h
         self.ueber = self.gedrueckt = self.gesperrt = self.fokus = False
-        self.bind("<Enter>", lambda e: self._zustand(ueber=True))
+        self.angesetzt = False                                  # die Taste ging hier hinunter; gedrueckt: und der Zeiger ist noch oder wieder darauf
+        self.bind("<Enter>", lambda e: self._zustand(ueber=True, gedrueckt=self.angesetzt))
         self.bind("<Leave>", lambda e: self._zustand(ueber=False, gedrueckt=False))
-        self.bind("<ButtonPress-1>", lambda e: self._zustand(gedrueckt=True))
+        self.bind("<ButtonPress-1>", lambda e: self._zustand(gedrueckt=True, angesetzt=True))
         self.bind("<ButtonRelease-1>", self._los)
         self.bind("<FocusIn>", lambda e: self._zustand(fokus=_tastatur))
         self.bind("<FocusOut>", lambda e: self._zustand(fokus=False))
@@ -441,8 +465,8 @@ class _Element(tk.Canvas):
         self._draw()
 
     def _los(self, e):
-        getroffen = self.gedrueckt and 0 <= e.x <= self.winfo_width() and 0 <= e.y <= self.winfo_height()
-        self._zustand(gedrueckt=False)
+        getroffen = self.angesetzt and 0 <= e.x <= self.winfo_width() and 0 <= e.y <= self.winfo_height()
+        self._zustand(gedrueckt=False, angesetzt=False)
         if getroffen and not self.gesperrt:
             self._ausloesen()
 
@@ -744,14 +768,59 @@ class Progress(tk.Canvas):
 
 
 # ---------------------------------------------------------------------------------------- Rollen
+RAD_EIGEN = 120 * 271                   # so weit dreht kein Rad auf einmal: Daran erkennt _rad die Meldungen von feines_rad
+
+
+def feines_rad(widget):
+    """Rad und Touchpad ungekürzt: Tk 8.6 sammelt kleine Bewegungen zu ganzen Rasten (mit dem Touchpad ruckelt es dann) und übersieht das Strg,
+    mit dem Windows zwei Finger meldet, die sich spreizen oder zusammenziehen. Deshalb merkt sich widget.radweg hier jede Bewegung; Tk bekommt
+    dafür nur einen Weckruf, auf den _rad sie abholt."""
+    from ctypes import wintypes as wt
+    widget.radweg = weg = collections.deque()
+
+    def merke(meldung, wp, lp):
+        delta, quer = _kurz(wp >> 16), meldung == 0x020E
+        weg.append((-delta if quer else delta, (4 if wp & 8 else 0) | (1 if quer or wp & 4 else 0), _kurz(lp), _kurz(lp >> 16)))      # Tasten wie in event.state
+
+    def bewegt(h, meldung, wp, lp):
+        u, m = _winapi()[0], wt.MSG()
+        if u.WindowFromPoint(wt.POINT(_kurz(lp), _kurz(lp >> 16))) != h:
+            return meldung, wp                                  # gehört einem anderen Element (Tk reicht es weiter)
+        merke(meldung, wp, lp)
+        for art in (0x020A, 0x020E):                            # gleich alles, was noch wartet: Ein Touchpad meldet öfter, als gemalt wird
+            while u.PeekMessageW(ctypes.byref(m), h, art, art, 1):
+                merke(art, m.wParam, m.lParam)
+        return 0x020A, (RAD_EIGEN & 0xFFFF) << 16
+    abfangen(widget.winfo_id(), {0x020A: bewegt, 0x020E: bewegt})                                                                     # WM_MOUSEWHEEL, WM_MOUSEHWHEEL
+
+
 def _rad(e):
-    """Mausrad: an das nächste Element unter der Maus, das sich rollen lässt (Methode rad); Textfelder rollen selbst"""
-    w = e.widget
+    """Rad: an das nächste Element unter der Maus, das sich rollen lässt (Methode rad); Textfelder rollen selbst"""
+    w, wege = e.widget, [(e.delta, e.state, e.x, e.y)]
+    if e.delta == RAD_EIGEN:                                    # nur geweckt: abholen, was seit dem letzten Mal kam, Gleiches zusammengezählt
+        wege = []
+        while w.radweg:
+            delta, tasten, x, y = w.radweg.popleft()
+            if wege and wege[-1][1] == tasten:
+                delta += wege.pop()[0]
+            wege.append((delta, tasten, x - w.winfo_rootx(), y - w.winfo_rooty()))
     while isinstance(w, tk.Misc) and w.winfo_class() != "Text":
         if hasattr(w, "rad"):
-            w.rad(e)
+            for e.delta, e.state, e.x, e.y in wege:
+                if e.delta:
+                    w.rad(e)
             return
         w = w.master
+
+
+def male_direkt(widget, bild):
+    """Ein Bild (Höhe × Breite × BGR, Breite durch 4 teilbar) ohne Umweg über Tk auf ein Widget malen, für Bewegungen mit immer neuen Bildern: 3 statt
+    40 ms bei einem großen Fenster. Tk weiß davon nichts; ändert sich am Widget etwas, malt es seinen eigenen Inhalt darüber."""
+    u, g = _winapi()
+    h, b = bild.shape[:2]
+    dc = u.GetDC(widget.winfo_id())
+    g.SetDIBitsToDevice(dc, 0, 0, b, h, 0, 0, 0, h, bild.ctypes.data, (ctypes.c_int32 * 10)(40, b, -h, 1 | 24 << 16), 0)
+    u.ReleaseDC(widget.winfo_id(), dc)
 
 
 class Leiste(tk.Canvas):
@@ -830,12 +899,15 @@ class Rollbereich(tk.Frame):
         self.c.configure(yscrollcommand=self.leiste.set)
         self.innen = tk.Frame(self.c, bg=self.cget("bg"))
         self._win = self.c.create_window(0, 0, anchor="nw", window=self.innen)
+        self._ziel = None                                       # wohin es gerade rollt
         self.c.bind("<Configure>", lambda e: self.c.itemconfigure(self._win, width=min(e.width, px(hoechstens))))
         self.innen.bind("<Configure>", lambda e: self.c.configure(scrollregion=(0, 0, e.width, e.height)))
 
     def rad(self, e):
-        if self.innen.winfo_height() > self.c.winfo_height():
-            self.c.yview_scroll(round(-e.delta / 120 * px(60)), "units")
+        ganz, jetzt = self.innen.winfo_height(), self.c.canvasy(0)
+        if ganz > self.c.winfo_height():
+            self._ziel = max(0, min(ganz - self.c.winfo_height(), (jetzt if self._ziel is None else self._ziel) - e.delta / 120 * px(60)))
+            animiere(self, "rollen", jetzt, self._ziel, 130, lambda y: self.c.yview_moveto(round(y) / ganz), fertig=lambda: setattr(self, "_ziel", None), takt=True)
 
 
 class Liste(tk.Frame):
@@ -849,6 +921,7 @@ class Liste(tk.Frame):
         super().__init__(parent, bg=bg or parent.cget("bg"))
         self.geaendert = geaendert
         self.c = tk.Canvas(self, highlightthickness=0, bd=0, bg=self.cget("bg"), takefocus=1, width=1, height=1)
+        feines_rad(self.c)
         self.leiste = Leiste(self, self._yview)
         self.leiste.pack(side="right", fill="y")
         self.c.pack(side="left", fill="both", expand=True)
@@ -1028,6 +1101,52 @@ def _dwm(fenster, **werte):
         return False
 
 
+def _kurz(n):
+    """Die unteren 16 Bit als Zahl mit Vorzeichen"""
+    return (n & 0x7FFF) - (n & 0x8000)
+
+
+_abgefangen, _prozedur = {}, None       # Fenster -> (seine Prozedur, {Nachricht: Funktion}); die eine Prozedur davor muss immer bestehen bleiben
+
+
+def abfangen(hwnd, nachrichten):
+    """Nachrichten von Windows sehen, bevor Tk sie bekommt (nicht für Label: Das baut Tk unter der Hand neu). nachrichten: {Nummer:
+    fn(hwnd, Nummer, wParam, lParam)}; fn liefert (Nummer, wParam) zum Weitergeben oder gleich die Antwort. Die Funktionen laufen mitten in Tk und
+    dürfen selbst nichts von Tk benutzen."""
+    global _prozedur
+    from ctypes import wintypes as wt
+    u = _winapi()[0]
+    vorige = u.GetWindowLongPtrW(hwnd, -4)                      # GWLP_WNDPROC
+    if _prozedur is not None and vorige == ctypes.cast(_prozedur, ctypes.c_void_p).value:        # schon davor: nicht noch einmal, sie riefe sich selbst auf
+        _abgefangen[hwnd][1].update(nachrichten)
+        return
+    if _prozedur is None:
+        def davor(h, nummer, wp, lp):
+            vorige, meine = _abgefangen.get(h) or (None, {})
+            if vorige is None:                                  # kommt nicht vor; ohne Antwort bliebe Windows hier aber stehen
+                return u.DefWindowProcW(h, nummer, wp, lp)
+            if nummer in meine:
+                was = meine[nummer](h, nummer, wp, lp)
+                if type(was) is int:
+                    return was
+                nummer, wp = was
+            if nummer == 0x0082:                                # WM_NCDESTROY: die letzte Nachricht eines Fensters
+                del _abgefangen[h]
+            return u.CallWindowProcW(vorige, h, nummer, wp, lp)
+        _prozedur = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wt.HWND, wt.UINT, ctypes.c_size_t, ctypes.c_ssize_t)(davor)
+    _abgefangen[hwnd] = vorige, nachrichten
+    u.SetWindowLongPtrW(hwnd, -4, ctypes.cast(_prozedur, ctypes.c_void_p).value)
+
+
+def _nie_aktiv(fenster):
+    """Ein Klick in dieses Fenster lässt das Hauptfenster aktiv. Sonst verlöre es den Fokus, und ein Menü wäre wieder zu, bevor die Maustaste
+    losgelassen ist (am Touchpad dauert ein Druck leicht 100 ms)."""
+    u, hwnd = _winapi()[0], int(fenster.wm_frame(), 16)
+    u.SetWindowLongPtrW(hwnd, -20, u.GetWindowLongPtrW(hwnd, -20) | 0x08000000)      # GWL_EXSTYLE, WS_EX_NOACTIVATE
+    for w in (fenster, *fenster.winfo_children()):
+        abfangen(w.winfo_id(), {0x0021: lambda *a: 3})          # WM_MOUSEACTIVATE: MA_NOACTIVATE
+
+
 def _randlos(parent):
     """Leeres randloses Fenster, noch unsichtbar"""
     f = tk.Toplevel(parent._root(), bg=FLYOUT)
@@ -1043,6 +1162,7 @@ def _einblenden(f, x, y, w, h, ms, ecken):
     f.geometry(f"{w}x{h}+{x}+{y}")
     f.deiconify()
     f.update_idletasks()
+    _nie_aktiv(f)
     if not _dwm(f, ecken=ecken, rand=FLYOUT_BORDER):
         f.configure(highlightthickness=1, highlightbackground=FLYOUT_BORDER)
     animiere(f, "deckkraft", 0.0, 1.0, ms, lambda a: f.attributes("-alpha", a))
@@ -1109,7 +1229,8 @@ class Menue:
         self.tasten = tk.Frame(self.parent.winfo_toplevel(), width=1, height=1)      # nimmt die Tasten entgegen: Bekäme das Menü selbst
         self.tasten.place(x=-9, y=-9)                                                # den Fokus, würde die Titelleiste grau
         self.tasten.focus_set()
-        self.tasten.bind("<Key>", self._taste)
+        for w in (self.tasten, self.fenster):
+            w.bind("<Key>", self._taste)
         self.tasten.bind("<FocusOut>", lambda e: nach(self.parent, 60, self._fokus_weg))
         self._zeichne()
         _einblenden(self.fenster, max(l, min(x, r - self.w)), y, self.w, self.h, 90, ecken=2)
@@ -1119,15 +1240,19 @@ class Menue:
             return
         Menue.offen = None
         try:
-            if self.vorher is not None and self.vorher.winfo_exists() and self.tasten.focus_get() is self.tasten:
+            if self.vorher is not None and self.vorher.winfo_exists() and self._mein_fokus():
                 self.vorher.focus_set()
         except (tk.TclError, KeyError):
             pass
         for w in (self.tasten, self.fenster):
             w.destroy()
 
+    def _mein_fokus(self):
+        w = self.parent.focus_displayof()
+        return w is self.tasten or w is not None and str(w).startswith(str(self.fenster))
+
     def _fokus_weg(self):
-        if Menue.offen is self and self.parent.focus_displayof() is not self.tasten:
+        if Menue.offen is self and not self._mein_fokus():
             self.zu()
 
     def _bei(self, y):
@@ -1407,7 +1532,15 @@ def _winapi():
         from ctypes import wintypes as wt
         u, g = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
         for f, res, args in ((u.GetWindowRect, wt.BOOL, [wt.HWND, ctypes.POINTER(_RECT)]),
-                             (u.GetWindowDC, wt.HDC, [wt.HWND]), (u.ReleaseDC, ctypes.c_int, [wt.HWND, wt.HDC]),
+                             (u.GetWindowDC, wt.HDC, [wt.HWND]), (u.GetDC, wt.HDC, [wt.HWND]), (u.ReleaseDC, ctypes.c_int, [wt.HWND, wt.HDC]),
+                             (u.GetWindowLongPtrW, ctypes.c_ssize_t, [wt.HWND, ctypes.c_int]),
+                             (u.SetWindowLongPtrW, ctypes.c_ssize_t, [wt.HWND, ctypes.c_int, ctypes.c_ssize_t]),
+                             (u.DefWindowProcW, ctypes.c_ssize_t, [wt.HWND, wt.UINT, ctypes.c_size_t, ctypes.c_ssize_t]),
+                             (u.CallWindowProcW, ctypes.c_ssize_t, [ctypes.c_ssize_t, wt.HWND, wt.UINT, ctypes.c_size_t, ctypes.c_ssize_t]),
+                             (u.WindowFromPoint, wt.HWND, [wt.POINT]),
+                             (u.PeekMessageW, wt.BOOL, [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT]),
+                             (g.SetDIBitsToDevice, ctypes.c_int, [wt.HDC, ctypes.c_int, ctypes.c_int, wt.DWORD, wt.DWORD, ctypes.c_int, ctypes.c_int,
+                                                                  wt.UINT, wt.UINT, ctypes.c_void_p, ctypes.c_void_p, wt.UINT]),
                              (u.PrintWindow, wt.BOOL, [wt.HWND, wt.HDC, wt.UINT]),
                              (u.MonitorFromPoint, wt.HMONITOR, [wt.POINT, wt.DWORD]),
                              (u.GetMonitorInfoW, wt.BOOL, [wt.HMONITOR, ctypes.c_void_p]),

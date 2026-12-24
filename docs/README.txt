@@ -17,7 +17,8 @@ How to use it
   the result in your PDF viewer. "Export" also saves the results somewhere else.
 
   Keys: Ctrl+O files, Ctrl+Shift+O folder, Ctrl+Enter recognize, Ctrl+E export, Del remove from the list, Ctrl+K words, Ctrl+T text,
-  Ctrl+plus/minus/0 zoom, left/right arrow previous/next page, Ctrl+comma settings.
+  Ctrl+plus/minus or Ctrl+mouse wheel zoom, Ctrl+0 fit to width, left/right arrow previous/next page, Ctrl+comma settings.
+  On a touchpad, pinch to zoom.
 
 
 Settings

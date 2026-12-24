@@ -17,7 +17,8 @@ Benutzen
   das Ergebnis im PDF-Programm, "Exportieren" speichert es zusätzlich an einem anderen Ort.
 
   Tasten: Strg+O Dateien, Strg+Umschalt+O Ordner, Strg+Eingabe erkennen, Strg+E exportieren, Entf aus der Liste nehmen, Strg+K Wörter,
-  Strg+T Text, Strg+Plus/Minus/0 Zoom, Pfeil links/rechts blättern, Strg+Komma Einstellungen.
+  Strg+T Text, Strg+Plus/Minus oder Strg+Mausrad Zoom, Strg+0 Fensterbreite, Pfeil links/rechts blättern, Strg+Komma Einstellungen.
+  Auf dem Touchpad zoomen zwei Finger.
 
 
 Einstellungen
