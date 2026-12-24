@@ -19,7 +19,7 @@ the text. The pages look the same as before.
 ## Install
 
 Download **[PDF-OCR_Setup.exe](https://github.com/Syntroxx/PDF-OCR/releases/latest/download/PDF-OCR_Setup.exe)** and run it.
-It needs no administrator rights, lets you choose the optional parts and updates an existing installation.
+It needs no administrator rights, lets you choose the modules and updates an existing installation.
 
 If you prefer not to install anything, unpack
 [PDF-OCR_portable.zip](https://github.com/Syntroxx/PDF-OCR/releases/latest/download/PDF-OCR_portable.zip) (1.3 GB) and start

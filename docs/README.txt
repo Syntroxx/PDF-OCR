@@ -3,7 +3,7 @@ PDF-OCR @VERSION@
 
 Makes scanned PDFs searchable: the program puts an invisible text layer over the pages so that you can search, select and
 copy the text. The pages look the same as before and the original file is not changed. Everything runs on this computer;
-the internet is only needed to download optional parts.
+the internet is only needed to download modules.
 
 
 How to use it
@@ -27,15 +27,16 @@ Settings
                 Best: also reads scans and images with PaddleOCR and picks the better reading for every word. Much more
                 accurate on tables, charts and difficult originals, about half the speed.
   Formulas      writes formulas as readable text, e.g. √(5² + 2²) = √29. About 8 seconds per formula.
-  Handwriting   reads notebooks and notes with the Qwen model on an NVIDIA graphics card.
+  Handwriting   with "Best", pages that look like handwriting are also read by the Qwen model on an NVIDIA graphics card. The log under
+                "Details" says which ones.
   Blackletter   reads old prints in Fraktur type. The program detects them by itself.
 
 
-Optional parts
+Modules
 
-  Choose PaddleOCR (@FOLIEN_LADEN@), formulas (@FORMELN_LADEN@) and handwriting (10 GB) during setup, or switch them on later in the
-  settings; the program then downloads them. An interrupted download continues the next time you start the program. The
-  portable ZIP already contains PaddleOCR and formulas.
+  Choose PaddleOCR (@FOLIEN_LADEN@), formulas (@FORMELN_LADEN@) and handwriting (10 GB) during setup, or download them later in the settings
+  under "Modules". That page also shows how much space they use and lets you remove them again. An interrupted download continues the
+  next time you start the program. The portable ZIP already contains PaddleOCR and formulas.
 
 
 Your own words
@@ -55,7 +56,7 @@ Without a window
   PDF-OCR.exe --batch --accuracy=best --formulas OUTPUT_FOLDER file1.pdf file2.pdf
 
   --accuracy=fast|normal|best   --formulas   --handwriting   --fraktur=auto|always|off   --language=de|en
-  PDF-OCR.exe --download folien formeln vl  downloads optional parts (PaddleOCR, formulas, handwriting).
+  PDF-OCR.exe --download folien formeln vl  downloads modules (PaddleOCR, formulas, handwriting).
 
 
 Requirements

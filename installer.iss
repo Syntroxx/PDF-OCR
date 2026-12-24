@@ -94,6 +94,7 @@ Type: filesandordirs; Name: "{app}\paddle"
 Type: filesandordirs; Name: "{app}\paddle_gpu"
 Type: filesandordirs; Name: "{app}\paddle_gpu.neu"
 Type: filesandordirs; Name: "{app}\laden"
+Type: filesandordirs; Name: "{app}\entfernt"
 Type: files; Name: "{app}\erststart.json"
 
 [Code]
@@ -115,6 +116,33 @@ begin
     SuppressibleMsgBox(CustomMessage('PfadZuLang'), mbError, MB_OK, IDOK);
     Result := False;
   end;
+end;
+
+var
+  Vorgewaehlt: String;
+
+function Wahl(Bestandteil: String; Da: Boolean): String;
+begin
+  Result := Bestandteil;
+  if not Da then
+    Result := '!' + Bestandteil;
+end;
+
+{ Beim Aktualisieren ist vorgewählt, was da ist, und nicht, was beim letzten Mal gewählt war: Module lassen sich im Programm laden und entfernen }
+procedure CurPageChanged(CurPageID: Integer);
+var
+  Ordner: String;
+  Folien: Boolean;
+begin
+  Ordner := AddBackslash(WizardDirValue);
+  if (CurPageID <> wpSelectComponents) or (Ordner = Vorgewaehlt) or (ExpandConstant('{param:COMPONENTS|}') <> '')
+     or not FileExists(Ordner + '{#Name}.exe') then
+    Exit;
+  Vorgewaehlt := Ordner;
+  Folien := FileExists(Ordner + 'paddle\python.exe');
+  WizardSelectComponents(Wahl('folien', Folien) + ',' +
+    Wahl('folien\formeln', Folien and DirExists(Ordner + 'paddle\modelle\official_models\PP-FormulaNet_plus-L')) + ',' +
+    Wahl('folien\handschrift', Folien and DirExists(Ordner + 'paddle_gpu\qwen')));
 end;
 
 { Übersicht vor dem Installieren: ohne den Setup-Typ, es gibt nur einen }

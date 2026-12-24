@@ -10,7 +10,7 @@ Fehlt ein Teil (PaddleOCR, Formeln, Handschrift mit Grafikkarte), lädt ihn die 
 Texte stehen hier auf Deutsch und laufen durch T() (sprache.py, Englisch in texte_en.py).
 """
 
-__version__ = "2.1.0"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
+__version__ = "2.2.0"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
 
 import atexit
 import ctypes
@@ -218,7 +218,7 @@ STATUS_TEXT = {WAITING: "wartet", FAILED: "Fehler", CANCELLED: "abgebrochen"}
 STATUS_ICON = {WAITING: "wait", RUNNING: "run", DONE: "done", FAILED: "fail", CANCELLED: "cancel"}
 # Was an einem fertigen Ergebnis auffällt (item["note"])
 SCHON_DURCHSUCHBAR, KEIN_TEXT, ACHTUNG = "durchsuchbar", "leer", "achtung"
-LADE_NAMEN = {"folien": "PaddleOCR", "formeln": "Formelerkennung", "vl": "Handschrifterkennung"}        # Zusatzteile in Statuszeile und Meldungen
+LADE_NAMEN = {"folien": "PaddleOCR", "formeln": "Formelerkennung", "vl": "Handschrifterkennung"}        # Module in Statuszeile und Meldungen
 RING_MS = 350                   # so lange läuft der Fortschrittsring einem neu gemeldeten Stand nach
 DETAILS_HOEHE = 200             # Höhe der aufgeklappten Details (Punkte)
 
@@ -306,6 +306,10 @@ class App(tk.Tk):
         self.var_teil = {n: tk.BooleanVar(value=False) for n in teile.NAMEN}
         self.teil_text, self.teil_schlange, self.teil_aktiv, self.teil_anteil = {}, [], None, 0.0
         self.teil_abbruch, self.teil_thread = threading.Event(), None
+        self.modul_groesse, self.modul_weg = {}, None          # belegter Platz, soweit gezählt; Modul, das gerade gelöscht wird
+        self.var_vl.trace_add("write", lambda *a: self._stufen_neu())
+        if teile.ENTFERNT.is_dir():                            # beim letzten Mal nicht zu Ende gelöscht
+            threading.Thread(target=teile.raeume_auf, daemon=True).start()
         fr = self.settings.get("fraktur")
         self.var_fraktur = tk.StringVar(value=fr if fr in ("auto", "immer", "aus") else "auto")
         self.var_suffix = tk.StringVar(value=self.settings["suffix"])
@@ -437,8 +441,8 @@ class App(tk.Tk):
         self.log_btn = ui.Button(zeile, T("Details"), self.toggle_log, kind="flach", size=12, hoehe=26)
         self.log_btn.pack(side="right")                         # zuerst einpacken, damit ein langer Status ihn nicht verdrängt
         ui.Tip(self.log_btn, T("Protokoll und was gerade in Arbeit ist"))
-        self.lade_btn = ui.Button(zeile, "", lambda: self.zeige_einstellung("erkennung"), kind="flach", size=12, hoehe=26)      # nur, solange ein Teil lädt
-        ui.Tip(self.lade_btn, T("Zu den Einstellungen, dort lässt es sich abbrechen"))
+        self.lade_btn = ui.Button(zeile, "", lambda: self.zeige_einstellung("module"), kind="flach", size=12, hoehe=26)      # nur, solange ein Modul lädt
+        ui.Tip(self.lade_btn, T("Zu den Modulen in den Einstellungen"))
         self.progress = ui.Progress(zeile)
         self.progress.pack(side="right", padx=P(12))
         self.progress.show(False)                               # nur während der Erkennung zu sehen
@@ -593,6 +597,81 @@ class App(tk.Tk):
                 self.teile_abbrechen("folien")
         self.sett.zusatz_zeigen()
 
+    def _stufen_neu(self):
+        """Erklärung zu „Maximal“ in beiden Auswahlfeldern: Sie nennt Qwen, wenn es mitliest"""
+        for feld in (self.genau_feld, self.sett.zeilen["folien"][0]):
+            feld.options = genau_wahl(self)
+
+    def modul_stand(self, name):
+        """(Zustand eines Moduls in Worten, was sein Knopf tut – leer: gerade nichts)"""
+        if name in self.teil_schlange:
+            return self.teil_text.get(name, T("wartet …")), T("Abbrechen")
+        if name in self.fehlt:
+            return self.teil_stand(name) if name in self.teil_text else T("nicht geladen, {menge} Download", menge=teile.menge(teile.fehlend(name))), T("Laden")
+        if self.modul_weg:
+            return T("wird entfernt …") if name == self.modul_weg or name in teile.abhaengige(self.modul_weg) else T("geladen"), ""
+        g = self.modul_groesse.get(name)
+        return T("geladen, belegt {menge}", menge=teile.menge(g)) if g else T("geladen"), T("Entfernen")
+
+    def modul_knopf(self, name):
+        if name in self.teil_schlange:
+            self.teile_abbrechen(name)
+        elif name in self.fehlt:
+            self.teile_laden([name])
+        else:
+            self.modul_entfernen(name)
+
+    def modul_entfernen(self, name):
+        """Nach Rückfrage löschen, samt der Module, die es brauchen. Für das Programm ist es sofort weg, der Platz wird im Hintergrund frei."""
+        if self.running or self.teil_schlange or self.modul_weg:
+            self.meldung.zeige(T("Das geht erst, wenn nichts mehr erkannt, geladen oder entfernt wird."), dauer=6000)
+            return
+        betroffen = [name, *teile.abhaengige(name)]
+        platz = sum(self.modul_groesse.get(n, 0) for n in betroffen)
+        frage = T("{modul} entfernen?", modul=T(LADE_NAMEN[name]))
+        if len(betroffen) > 1:
+            frage += "\n\n" + T("Diese Module brauchen es und werden mit entfernt: {module}.", module=", ".join(T(LADE_NAMEN[n]) for n in betroffen[1:]))
+        if platz:
+            frage += "\n\n" + T("Das gibt {menge} frei.", menge=teile.menge(platz))
+        laden = sum(teile.groesse(n) for n in betroffen)
+        if laden:
+            frage += " " + T("Wieder laden geht jederzeit ({menge}).", menge=teile.menge(laden))
+        if not messagebox.askyesno(T("Modul entfernen?"), frage, icon="warning", default="no"):
+            return
+        self.modul_weg = name
+
+        def arbeit():
+            try:
+                teile.entferne(name)
+            except teile.Fehler as e:
+                self.msgs.put(("modul_weg", name, str(e)))
+                return
+            self.msgs.put(("modul_weg", name, ""))
+            teile.raeume_auf()
+            self.msgs.put(("modul_geloescht", name, platz))
+        threading.Thread(target=arbeit, daemon=True).start()
+        self._laden_zeigen()
+        for n in teile.NAMEN:
+            self.sett.modul_schreiben(n)
+
+    def _modul_entfernt(self, name, grund):
+        """Das Modul ist beiseitegeschoben (grund ""), gelöscht wird es noch; oder es ging nicht"""
+        if grund:
+            self.modul_weg = None
+            self._laden_zeigen()
+            for n in teile.NAMEN:
+                self.sett.modul_schreiben(n)
+            self.meldung.zeige(T("{modul} ließ sich nicht entfernen: {grund}", modul=T(LADE_NAMEN[name]), grund=grund), dauer=None)
+            return
+        self.modul_groesse.clear()
+        self._teile_pruefen()
+        if not self.folien_ok and self.var_genau.get() == "maximal":
+            self.var_genau.set("normal")
+        for var, da in ((self.var_formeln, self.formeln_ok), (self.var_vl, self.vl_ok)):
+            if not da:
+                var.set(False)
+        ui.ueberblenden(self, lambda: self._umbauen(ui.IS_DARK))
+
     def teil_geschaltet(self, name):
         if self.var_teil[name].get():
             self.teile_laden([name])
@@ -671,6 +750,7 @@ class App(tk.Tk):
                     self.meldung.zeige(T("{teil} ließ sich nicht laden: {grund}", teil=T(LADE_NAMEN[name]), grund=grund), dauer=None,
                                        aktionen=[(T("Einstellungen"), lambda: self.zeige_einstellung("erkennung"))])
             else:                                           # da: Aus dem Schalter zum Laden wird der richtige
+                self.modul_groesse.clear()
                 self._teile_pruefen()
                 if name != "folien":                        # (bei „folien“ steht die Wahl schon auf „Maximal“)
                     {"formeln": self.var_formeln, "vl": self.var_vl}[name].set(True)
@@ -1090,6 +1170,16 @@ class App(tk.Tk):
                     self._laden_zeigen()
             elif kind == "teil_ende":
                 self._teil_fertig(*val)
+            elif kind == "modul_groesse":
+                self.modul_groesse[val[0]] = val[1]
+                self.sett.modul_schreiben(val[0])
+            elif kind == "modul_weg":
+                self._modul_entfernt(*val)
+            elif kind == "modul_geloescht":
+                self.modul_weg = None
+                self._laden_zeigen()
+                self.meldung.zeige(T("{modul} ist entfernt, {menge} sind wieder frei.", modul=T(LADE_NAMEN[val[0]]), menge=teile.menge(val[1])) if val[1]
+                                   else T("{modul} ist entfernt.", modul=T(LADE_NAMEN[val[0]])))
             elif kind == "progress":
                 done, total, eta = val
                 self.progress.set(done, max(total, 1))
@@ -1115,9 +1205,10 @@ class App(tk.Tk):
         self.sett.stand_schreiben(name)
 
     def _laden_zeigen(self):
-        """In der Statuszeile: welcher Zusatzteil gerade lädt und wie weit er ist"""
-        if self.teil_aktiv:
-            self.lade_btn.config(text=T("{name} wird geladen · {prozent}", name=T(LADE_NAMEN[self.teil_aktiv]), prozent=prozent(self.teil_anteil)))
+        """In der Statuszeile: welches Modul gerade geladen oder gelöscht wird"""
+        if self.teil_aktiv or self.modul_weg:
+            self.lade_btn.config(text=T("{name} wird geladen · {prozent}", name=T(LADE_NAMEN[self.teil_aktiv]), prozent=prozent(self.teil_anteil)) if self.teil_aktiv
+                                 else T("{name} wird entfernt …", name=T(LADE_NAMEN[self.modul_weg])))
             if not self.lade_btn.winfo_manager():
                 self.lade_btn.pack(side="right", after=self.log_btn)
         else:
@@ -1251,7 +1342,10 @@ class App(tk.Tk):
                 frac = page / max(pages, 1)
                 self.msgs.put(("item", iid, dict(frac=frac, detail=T("Wird erkannt · {prozent}", prozent=prozent(frac)))))
 
-            def activity(aktiv, name=str(it["rel"])):
+            qwen = set()                    # Seiten, auf denen Qwen gelesen hat
+
+            def activity(aktiv, name=str(it["rel"]), qwen=qwen):
+                qwen.update(a.seite for a in aktiv if a.text.startswith(T("Handschrift lesen")))
                 self.msgs.put(("aktiv", name, aktiv))
 
             try:
@@ -1279,6 +1373,8 @@ class App(tk.Tk):
                 self.msgs.put(("item", iid, dict(status=DONE, detail="", result=dst, words=words, secs=secs,
                                                  pages=pages, note=note, exported=saved is not None, saved=saved,
                                                  save_failed=bool(save_error))))
+                if qwen:
+                    self.log("  " + Tn(len(qwen), "Mit Qwen gelesen: Seite {seiten}", "Mit Qwen gelesen: Seiten {seiten}", seiten=", ".join(map(str, sorted(qwen)))) + "\n")
                 text = {SCHON_DURCHSUCHBAR: T("War schon durchsuchbar"), KEIN_TEXT: T("Kein Text gefunden")}.get(note)
                 self.log("  " + (T("✔ {text} ({zeit})", text=text, zeit=fmt_duration(secs)) if text else
                                  T("✔ {woerter} erkannt ({zeit})", woerter=wort_zahl(words), zeit=fmt_duration(secs))) + "\n")

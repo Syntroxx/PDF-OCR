@@ -348,7 +348,8 @@ def flaeche(c, x, y, w, h, r, farbe, rand=None, tag="flaeche"):
 # Symbole aus „Segoe Fluent Icons“ (Windows 11) bzw. „Segoe MDL2 Assets“ (Windows 10), gleiche Zeichennummern
 SYMBOLE = dict(plus="\ue710", play="\ue768", stop="\ue71a", export="\uede1", delete="\ue74d", gear="\ue713", down="\ue70d", up="\ue70e",
                back="\ue72b", folder="\ue8b7", doc="\ue8a5", save="\ue74e", color="\ue790", info="\ue946", scan="\ue8fe",
-               copy="\ue8c8", woerter="\ue7e6", text="\ue736", x="\ue711", minus="\ue738", extern="\ue8a7", haken="\ue73e")
+               copy="\ue8c8", woerter="\ue7e6", text="\ue736", x="\ue711", minus="\ue738", extern="\ue8a7", haken="\ue73e",
+               module="\uea86")
 RING_STEPS = 72              # Fortschrittsring in 5°-Schritten (je Schritt ein Bild im Zwischenspeicher)
 _schriften = {}
 

@@ -1,4 +1,4 @@
-"""Teile von PDF-OCR, die sich einzeln dazuladen lassen:
+"""Module von PDF-OCR, die sich einzeln dazuladen und wieder entfernen lassen:
 
   folien   Genauigkeit "Maximal": PaddleOCR mit eigenem Python (Ordner "paddle")
   formeln  Formeln erkennen: zwei Modelle in paddle\\modelle\\official_models (braucht "folien")
@@ -13,7 +13,8 @@ und SHA-256 (QWEN_DATEIEN). Ein unterbrochener Download geht weiter, wo er war.
 
 Ein Teil entsteht unter einem vorläufigen Namen und bekommt seinen richtigen erst, wenn er vollständig ist – das Programm sieht nie einen
 halben Teil. Für vl bekommt eine Kopie des beigelegten Pythons die Pakete für die Grafikkarte; ein installiertes Python braucht es nicht,
-und der Programmordner lässt sich danach verschieben."""
+und der Programmordner lässt sich danach verschieben. Entfernt wird umgekehrt: erst umbenennen (ENTFERNT), dann löschen. Ist noch eine Datei
+in Benutzung, scheitert schon das Umbenennen, und das Modul bleibt ganz."""
 import hashlib
 import http.client
 import json
@@ -30,11 +31,13 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+import folienmodus
 from sprache import T, komma, prozent
 
 HERE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 LADEN = HERE / "laden"                                  # angefangene Downloads; leer wird der Ordner gelöscht
 GPU, GPU_NEU = HERE / "paddle_gpu", HERE / "paddle_gpu.neu"
+ENTFERNT = HERE / "entfernt"                            # hierher verschobene Module, bis sie gelöscht sind
 NAMEN = {"folien": "PaddleOCR", "formeln": "Formeln erkennen", "vl": "Handschrift mit Grafikkarte"}
 BRAUCHT = {"folien": (), "formeln": ("folien",), "vl": ("folien",)}
 
@@ -232,13 +235,13 @@ def _platz(noetig):
         raise Fehler(T("Zu wenig Platz auf der Festplatte: {noetig} nötig, {frei} frei.", noetig=menge(noetig + RESERVE), frei=menge(frei)))
 
 
-def _beharrlich(tun):
+def _beharrlich(tun, versuche=40):
     """Umbenennen scheitert unter Windows, solange der Virenscanner eine frische Datei noch offen hält"""
-    for versuch in range(40):
+    for versuch in range(versuche):
         try:
             return tun()
         except PermissionError:
-            if versuch == 39:
+            if versuch == versuche - 1:
                 raise
             time.sleep(0.5)
 
@@ -448,6 +451,63 @@ def lade(name, melde, abbruch=lambda: False):
             LADEN.rmdir()                               # nur, wenn er leer ist
         except OSError:
             pass
+
+
+# ---------------------------------------------------------------------------------------- Entfernen
+def ordner(name):
+    """Ordner eines geladenen Moduls. Leer, wenn es fehlt oder nicht zu diesem Programmordner gehört (Umgebungsvariablen, die venv „paddle“
+    eines Entwicklungsordners): Dann gibt es hier nichts zu entfernen."""
+    modelle = HERE / "paddle" / "modelle" / "official_models"
+    return [p for p in {"folien": [HERE / "paddle"] if beigelegt() else [], "vl": [GPU],
+                        "formeln": [modelle / m for m in folienmodus.FORMEL_MODELLE] if beigelegt() else []}[name] if p.is_dir()]
+
+
+def abhaengige(name):
+    """Geladene Module, die ohne name nicht gehen"""
+    return [n for n in NAMEN if name in BRAUCHT[n] and ordner(n)]
+
+
+def belegt(name):
+    """So viele Bytes gibt das Entfernen des geladenen Moduls frei. Zählt jede Datei, das dauert bei zehntausenden etwas. Große Dateien, die
+    über einen festen Link auch woanders stehen (Qwen im Entwicklungsordner), zählen nicht: Ihr Platz bleibt belegt."""
+    ohne = {str(p) for p in ordner("formeln")} if name == "folien" else ()        # die Formelmodelle liegen im Ordner von PaddleOCR
+    summe, stapel = 0, [str(p) for p in ordner(name)]
+    while stapel:
+        try:
+            with os.scandir(stapel.pop()) as eintraege:
+                for e in eintraege:
+                    if e.is_dir(follow_symlinks=False):
+                        stapel += [e.path] if e.path not in ohne else []
+                    else:
+                        groesse_ = e.stat(follow_symlinks=False).st_size
+                        if groesse_ < 1e8 or os.stat(e.path).st_nlink == 1:
+                            summe += groesse_
+        except OSError:
+            pass
+    return summe
+
+
+def entferne(name):
+    """Modul und was es braucht für das Programm verschwinden lassen (sofort) -> Zahl der verschobenen Ordner. Der Platz wird erst mit
+    raeume_auf() frei. Fehler, wenn noch etwas davon benutzt wird; dann bleibt alles, wie es war."""
+    ENTFERNT.mkdir(exist_ok=True)
+    fertig = []
+    try:
+        for quelle in [p for n in (*abhaengige(name), name) for p in ordner(n)]:
+            ziel = ENTFERNT / f"{quelle.name}-{time.time_ns()}"
+            _beharrlich(lambda quelle=quelle, ziel=ziel: os.replace(quelle, ziel), versuche=6)
+            fertig.append((quelle, ziel))
+    except OSError as e:
+        for quelle, ziel in reversed(fertig):
+            _beharrlich(lambda quelle=quelle, ziel=ziel: os.replace(ziel, quelle))
+        raise Fehler(T("Es wird gerade benutzt. Bitte warten, bis die Erkennung fertig ist, und noch einmal versuchen.") if isinstance(e, PermissionError) else _grund(e)) from e
+    return len(fertig)
+
+
+def raeume_auf():
+    """Löschen, was entferne() beiseitegeschoben hat, auch nach einem Programmende mittendrin; dauert bei großen Modulen eine Weile"""
+    if ENTFERNT.is_dir():
+        _weg(ENTFERNT)
 
 
 def main(namen):

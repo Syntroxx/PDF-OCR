@@ -1,6 +1,7 @@
 """Einstellungsseite des Hauptfensters: links die Rubriken, rechts die Einstellungen der gewählten. Jede Änderung gilt sofort."""
 
 import os
+import threading
 import tkinter as tk
 import webbrowser
 
@@ -12,7 +13,8 @@ import teile
 from sprache import T, aktiv
 
 PROJEKT = "https://github.com/Syntroxx/PDF-OCR"
-RUBRIKEN = (("erkennung", "Erkennung", "scan"), ("speichern", "Speichern", "save"), ("darstellung", "Darstellung", "color"), ("info", "Info", "info"))
+RUBRIKEN = (("erkennung", "Erkennung", "scan"), ("speichern", "Speichern", "save"), ("darstellung", "Darstellung", "color"),
+            ("module", "Module", "module"), ("info", "Info", "info"))
 STUFEN_WAHL = (("schnell", "Schnell", "Für saubere, digital erzeugte PDFs."),
                ("normal", "Normal", "Gründliche Texterkennung mit Tesseract."),
                ("maximal", "Maximal", "Liest Scans und Bilder zusätzlich mit PaddleOCR. Viel genauer bei Tabellen, Diagrammen und schwierigen Vorlagen, "
@@ -21,12 +23,17 @@ FRAKTUR_WAHL = (("auto", "Automatisch", "Erkennt gebrochene Schrift selbst."), (
                 ("aus", "Aus", "Ohne Fraktur-Modell."))
 DESIGN_WAHL = (("auto", "Wie Windows"), ("hell", "Hell"), ("dunkel", "Dunkel"))
 SPRACHE_WAHL = (("auto", "Wie Windows"), ("de", "Deutsch"), ("en", "English"))
+MODULE_WAHL = (("folien", "PaddleOCR", "Liest Scans und Bilder bei Genauigkeit „Maximal“."),
+               ("formeln", "Formelerkennung", "Schreibt Formeln als lesbaren Text. Braucht PaddleOCR."),
+               ("vl", "Handschrifterkennung mit Qwen", "Liest Handschrift auf der NVIDIA-Grafikkarte. Braucht PaddleOCR."))
 
 
 def genau_wahl(app):
-    """Stufen der Genauigkeit für ein Auswahlfeld; „Maximal“ nur, wenn PaddleOCR da ist oder sich laden lässt (dann steht dabei, wie viel)"""
+    """Stufen der Genauigkeit für ein Auswahlfeld; „Maximal“ nur, wenn PaddleOCR da ist oder sich laden lässt (dann steht dabei, wie viel).
+    Liest auch Qwen mit, sagt es die Erklärung."""
+    qwen = " " + T("Handschrift liest dabei Qwen auf der Grafikkarte.") if app.vl_ok and app.var_vl.get() else ""
     laden = " " + T("Lädt zuerst PaddleOCR ({menge}).", menge=teile.menge(teile.fehlend("folien"))) if "folien" in app.fehlt else ""
-    return [(w, T(t), T(h) + (laden if w == "maximal" else "")) for w, t, h in STUFEN_WAHL if w != "maximal" or app.folien_ok or laden]
+    return [(w, T(t), T(h) + (qwen + laden if w == "maximal" else "")) for w, t, h in STUFEN_WAHL if w != "maximal" or app.folien_ok or laden]
 
 
 class Einstellungen(tk.Frame):
@@ -36,6 +43,7 @@ class Einstellungen(tk.Frame):
         super().__init__(parent, bg=ui.BG)
         P, self.app = ui.px, app
         self.zeilen, self.stand_lbl, self.nav, self.seiten = {}, {}, {}, {}      # zeilen: Einstellung -> (Bedienelement, Überschrift)
+        self.module = {}                                        # Modul -> (Zeile mit dem Zustand, Knopf)
         links = tk.Frame(self, bg=ui.BG, width=P(230))
         links.pack_propagate(False)
         links.pack(side="left", fill="y", padx=P(6), pady=P(8))
@@ -54,6 +62,8 @@ class Einstellungen(tk.Frame):
 
     def zeige(self, rubrik):
         self.rubrik = rubrik
+        if rubrik == "module":
+            self._groessen_messen()
         for name, seite in self.seiten.items():
             self.nav[name].waehle(name == rubrik)
             if name == rubrik:
@@ -93,8 +103,8 @@ class Einstellungen(tk.Frame):
         for name, var, da, text in (
                 ("formeln", a.var_formeln, a.formeln_ok, T("Schreibt Formeln als lesbaren Text, z. B. √(5² + 2²) = √29. Rund 8 Sekunden je Formel, mit "
                                                           "Grafikkarte viel schneller.")),
-                ("vl", a.var_vl, a.vl_ok, T("Liest Hefte und Notizen mit dem Modell Qwen auf der NVIDIA-Grafikkarte, 20 bis 40 Sekunden je Seite. "
-                                            "Formeln und PaddleOCR rechnen dann auch dort."))):
+                ("vl", a.var_vl, a.vl_ok, T("Seiten, die nach Handschrift aussehen, liest zusätzlich das Modell Qwen auf der NVIDIA-Grafikkarte, 20 bis 40 "
+                                            "Sekunden je Seite. Formeln und PaddleOCR rechnen dann auch dort."))):
             if da:
                 self._zeile(s, name, T(teile.NAMEN[name]), text, lambda p, v=var: ui.Toggle(p, v))
             elif name in a.fehlt:
@@ -127,6 +137,42 @@ class Einstellungen(tk.Frame):
         self._zeile(s, "design", T("Design"), "", lambda p: ui.Auswahl(p, [(w, T(t)) for w, t in DESIGN_WAHL], a.var_design, command=a.set_design, mindest=150))
         self._zeile(s, "sprache", T("Sprache"), T("Sprache des Programms. Die der Dokumente erkennt es selbst."),
                     lambda p: ui.Auswahl(p, [(w, T(t)) for w, t in SPRACHE_WAHL], a.var_sprache, command=a.set_sprache, mindest=150))
+
+    def _module(self, s):
+        self._text(s, T("PDF-OCR liest auch ohne diese Module, dann nur mit Tesseract. Entfernte lassen sich jederzeit wieder laden."), 14, ui.TEXT).pack(
+            fill="x", pady=(0, ui.px(12)))
+        for name, titel, text in MODULE_WAHL:
+            if teile.ordner(name) or name in self.app.fehlt:
+                karte = ui.Card(s)
+                karte.pack(fill="x", pady=(0, ui.px(4)))
+                knopf = ui.Button(karte.body, "", lambda n=name: self.app.modul_knopf(n), mindest=110)
+                knopf.pack(side="right", padx=(ui.px(24), 0))
+                links = tk.Frame(karte.body, bg=ui.CARD)
+                links.pack(side="left", fill="x", expand=True)
+                self._text(links, T(titel), 14, ui.TEXT).pack(fill="x")
+                self._text(links, T(text)).pack(fill="x")
+                stand = self._text(links, "", farbe=ui.ACCENT_TEXT)
+                stand.pack(fill="x")
+                self.module[name] = stand, knopf
+                self.modul_schreiben(name)
+
+    def _groessen_messen(self):
+        """Größe der geladenen Module im Hintergrund zählen und nachtragen"""
+        fehlen = [n for n in self.module if n not in self.app.modul_groesse and teile.ordner(n)]
+
+        def zaehle():
+            for n in fehlen:
+                self.app.msgs.put(("modul_groesse", n, teile.belegt(n)))
+        if fehlen:
+            threading.Thread(target=zaehle, daemon=True).start()
+
+    def modul_schreiben(self, name):
+        """Zustand eines Moduls und was sein Knopf gerade tut"""
+        if name in self.module:
+            stand, knopf = self.module[name]
+            text, tut = self.app.modul_stand(name)
+            stand.config(text=text)
+            knopf.config(text=tut or T("Entfernen"), state="normal" if tut else "disabled")
 
     def _info(self, s):
         P = ui.px
@@ -169,3 +215,4 @@ class Einstellungen(tk.Frame):
     def stand_schreiben(self, name):
         if name in self.stand_lbl:
             self.stand_lbl[name].config(text=self.app.teil_stand(name))
+        self.modul_schreiben(name)

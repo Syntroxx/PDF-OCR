@@ -30,7 +30,35 @@ EN = {
     "{name} wird geladen · {prozent}": "Downloading {name} · {prozent}",
     "{teil} ist geladen und wird ab jetzt benutzt.": "{teil} is downloaded and will be used from now on.",
     "{teil} ließ sich nicht laden: {grund}": "{teil} could not be downloaded: {grund}",
-    "Zu den Einstellungen, dort lässt es sich abbrechen": "Go to the settings, where you can cancel it",
+    "Zu den Modulen in den Einstellungen": "Go to the modules in the settings",
+    "{name} wird entfernt …": "Removing {name} …",
+    # ---- Module
+    "Module": "Modules",
+    "PDF-OCR liest auch ohne diese Module, dann nur mit Tesseract. Entfernte lassen sich jederzeit wieder laden.":
+        "PDF-OCR also works without these modules, then with Tesseract only. You can download removed modules again at any time.",
+    "Liest Scans und Bilder bei Genauigkeit „Maximal“.": "Reads scans and images with accuracy “Best”.",
+    "Schreibt Formeln als lesbaren Text. Braucht PaddleOCR.": "Writes formulas as readable text. Needs PaddleOCR.",
+    "Handschrifterkennung mit Qwen": "Handwriting recognition with Qwen",
+    "Liest Handschrift auf der NVIDIA-Grafikkarte. Braucht PaddleOCR.": "Reads handwriting on the NVIDIA graphics card. Needs PaddleOCR.",
+    "Laden": "Download",
+    "geladen": "installed",
+    "geladen, belegt {menge}": "installed, uses {menge}",
+    "nicht geladen, {menge} Download": "not installed, {menge} download",
+    "wird entfernt …": "removing …",
+    "Modul entfernen?": "Remove module?",
+    "{modul} entfernen?": "Remove {modul}?",
+    "Diese Module brauchen es und werden mit entfernt: {module}.": "These modules need it and are removed too: {module}.",
+    "Das gibt {menge} frei.": "This frees {menge}.",
+    "Wieder laden geht jederzeit ({menge}).": "You can download it again at any time ({menge}).",
+    "Das geht erst, wenn nichts mehr erkannt, geladen oder entfernt wird.": "This works once no recognition, download or removal is running.",
+    "{modul} ist entfernt.": "{modul} is removed.",
+    "{modul} ist entfernt, {menge} sind wieder frei.": "{modul} is removed, {menge} are free again.",
+    "{modul} ließ sich nicht entfernen: {grund}": "{modul} could not be removed: {grund}",
+    "Es wird gerade benutzt. Bitte warten, bis die Erkennung fertig ist, und noch einmal versuchen.": "It is in use. Please wait until recognition has finished and try again.",
+    "Mit Qwen gelesen: Seite {seiten}": "Read with Qwen: page {seiten}",
+    "Mit Qwen gelesen: Seiten {seiten}": "Read with Qwen: pages {seiten}",
+    "Handschrift liest dabei Qwen auf der Grafikkarte.": "Handwriting is read by Qwen on the graphics card.",
+    # ---- Laden
     "Lädt zuerst PaddleOCR ({menge}).": "First downloads PaddleOCR ({menge}).",
     "PaddleOCR ist noch nicht geladen, deshalb wird diesmal mit „Normal“ gelesen.": "PaddleOCR is not downloaded yet, so this time accuracy “Normal” is used.",
     # ---- Dokumentansicht
@@ -62,8 +90,10 @@ EN = {
     "„Maximal“ ist nicht eingerichtet: {grund}": "“Best” is not set up: {grund}",
     "Schreibt Formeln als lesbaren Text, z. B. √(5² + 2²) = √29. Rund 8 Sekunden je Formel, mit Grafikkarte viel schneller.":
         "Writes formulas as readable text, e.g. √(5² + 2²) = √29. About 8 seconds per formula, much faster with a graphics card.",
-    "Liest Hefte und Notizen mit dem Modell Qwen auf der NVIDIA-Grafikkarte, 20 bis 40 Sekunden je Seite. Formeln und PaddleOCR rechnen dann auch dort.":
-        "Reads notebooks and notes with the Qwen model on the NVIDIA graphics card, 20 to 40 seconds per page. Formulas and PaddleOCR then run there too.",
+    "Seiten, die nach Handschrift aussehen, liest zusätzlich das Modell Qwen auf der NVIDIA-Grafikkarte, 20 bis 40 Sekunden je Seite. Formeln und "
+    "PaddleOCR rechnen dann auch dort.":
+        "Pages that look like handwriting are also read by the Qwen model on the NVIDIA graphics card, 20 to 40 seconds per page. Formulas and PaddleOCR "
+        "then run there too.",
     "Braucht möglichst 12 GB Grafikspeicher und 16 GB auf der Festplatte.": "Needs 12 GB of graphics memory if possible and 16 GB of disk space.",
     "Alte Drucke in gebrochener Schrift.": "Old prints in blackletter type.",
     "Automatisch": "Automatic",

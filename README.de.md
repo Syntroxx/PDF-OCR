@@ -19,7 +19,7 @@ markieren und kopieren lässt. Die Seiten sehen aus wie vorher.
 ## Installieren
 
 **[PDF-OCR_Setup.exe](https://github.com/Syntroxx/PDF-OCR/releases/latest/download/PDF-OCR_Setup.exe)** herunterladen und
-starten. Der Installer braucht keine Administratorrechte, lässt die Zusatzteile wählen und aktualisiert eine vorhandene Installation.
+starten. Der Installer braucht keine Administratorrechte, lässt die Module wählen und aktualisiert eine vorhandene Installation.
 
 Wer nichts installieren will, entpackt
 [PDF-OCR_portable.zip](https://github.com/Syntroxx/PDF-OCR/releases/latest/download/PDF-OCR_portable.zip) (1,3 GB) und startet
