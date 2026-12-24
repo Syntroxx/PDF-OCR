@@ -27,5 +27,6 @@ Downloaded only if you switch on handwriting
   PaddlePaddle for CUDA, PaddleOCR, PaddleX and the model PP-DocLayoutV4 (Apache-2.0)
   Qwen3.5-9B (Apache-2.0), GGUF files by Unsloth
   llama.cpp (MIT) with the CUDA libraries by NVIDIA (NVIDIA license)
+  Without a suitable NVIDIA card instead: GLM-OCR by Z.ai (MIT), GGUF files by ggml-org; PP-DocLayout_plus-L by PaddlePaddle (Apache-2.0); llama.cpp (MIT)
 
 The setup program was created with Inno Setup by Jordan Russell and Martijn Laan (https://jrsoftware.org).

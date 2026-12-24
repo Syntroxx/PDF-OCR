@@ -28,16 +28,18 @@ Settings
                 Best: also reads scans and images with PaddleOCR and picks the better reading for every word. Much more
                 accurate on tables, charts and difficult originals, about half the speed.
   Formulas      writes formulas as readable text, e.g. √(5² + 2²) = √29. About 8 seconds per formula.
-  Handwriting   with "Best", pages that look like handwriting are also read by the Qwen model on an NVIDIA graphics card. The log under
-                "Details" says which ones.
+  Handwriting   with "Best", pages that look like handwriting are also read by a model of their own: Qwen on an NVIDIA graphics card
+                with 10 GB or more, otherwise GLM-OCR on the built-in graphics unit or the processor (not quite as accurate).
+                The log under "Details" says which pages.
   Blackletter   reads old prints in Fraktur type. The program detects them by itself.
 
 
 Modules
 
-  Choose PaddleOCR (@FOLIEN_LADEN@), formulas (@FORMELN_LADEN@) and handwriting (10 GB) during setup, or download them later in the settings
-  under "Modules". That page also shows how much space they use and lets you remove them again. An interrupted download continues the
-  next time you start the program. The portable ZIP already contains PaddleOCR and formulas.
+  Choose PaddleOCR (@FOLIEN_LADEN@), formulas (@FORMELN_LADEN@) and handwriting (Qwen 10 GB or GLM-OCR 1.6 GB)
+  during setup, or download them later in the settings under "Modules". That page also shows how much space they use and lets you
+  remove them again. An interrupted download continues the next time you start the program. The portable ZIP already contains
+  PaddleOCR and formulas.
 
 
 Updates
@@ -63,13 +65,14 @@ Without a window
   PDF-OCR.exe --batch --accuracy=best --formulas OUTPUT_FOLDER file1.pdf file2.pdf
 
   --accuracy=fast|normal|best   --formulas   --handwriting   --fraktur=auto|always|off   --language=de|en
-  PDF-OCR.exe --download folien formeln vl  downloads modules (PaddleOCR, formulas, handwriting).
+  PDF-OCR.exe --download folien formeln hs  downloads modules (PaddleOCR, formulas, handwriting; vl instead of hs with an NVIDIA card).
 
 
 Requirements
 
-  Windows 10 or 11, 64-bit. 5 GB of free memory for "Best". For handwriting an NVIDIA graphics card, ideally with 12 GB of
-  memory, a current driver and 16 GB of free disk space.
+  Windows 10 or 11, 64-bit. 5 GB of free memory for "Best". For handwriting either an
+  NVIDIA graphics card, ideally with 12 GB of memory, a current driver and 16 GB of free disk space, or, without such a card, 16 GB
+  of memory with more than 6 GB of it free.
 
 
 If something goes wrong

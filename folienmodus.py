@@ -869,6 +869,8 @@ def abgleich(p_words, t_words, protokoll=None, gesehen=None):
 FORMEL_MODELLE = ("PP-DocLayout_plus-L", "PP-FormulaNet_plus-L")   # wie in paddle_leser.py
 FORMEL_TIMEOUT = 900      # s je Seite für die Formelerkennung (je Formel ~8 s auf einem Laptop ohne Grafikkarte)
 FORMEL_RESERVE = 2.5 * 2 ** 30   # zusätzlicher Arbeitsspeicher des Lesedienstes mit geladenen Formelmodellen
+HS_RESERVE = 2 * 2 ** 30         # Arbeitsspeicher, den HandschriftDienst zusätzlich frei vorfinden muss. Er belegt etwas mehr (GLM-OCR 2,0 bis 2,5 GB,
+                                 # das Layoutmodell mit PaddlePaddle 0,7 GB), PaddleOCR dafür meist weniger als PADDLE_RESERVE
 
 _HOCH = dict(zip("0123456789+-=()abcdefghijklmnoprstuvwxyz",
                  "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ"))
@@ -1358,6 +1360,17 @@ def _vl_script():
     return None
 
 
+def hs_ordner():
+    """Ordner mit dem Handschrift-Modell für den Prozessor (hs_leser.py), oder None: "handschrift" neben dem Programm oder PDF_OCR_HS"""
+    ordner = Path(os.environ.get("PDF_OCR_HS") or HERE / "handschrift")
+    da = (ordner / "llama-server.exe").is_file() and (ordner / "layout").is_dir() and len(list(ordner.glob("*.gguf"))) >= 2
+    return ordner if da and paddle_python() is not None and _hs_script() is not None else None
+
+
+def _hs_script():
+    return next((c for c in (HERE / "hs_leser.py", HERE / "quellcode" / "hs_leser.py") if c.is_file()), None)
+
+
 def vl_verfuegbar():
     """Kann PaddleOCR-VL mitlesen (Umgebung und Lesedienst vorhanden)? Ob die Grafikkarte es trägt, zeigt erst der Start."""
     return vl_python() is not None and _vl_script() is not None
@@ -1405,9 +1418,30 @@ def paddle_vl_da():
 
 
 def nvidia_da():
-    """Hat der Rechner eine NVIDIA-Grafikkarte mit Treiber (nvidia-smi)? Nur für den Hinweis auf die Einrichtung."""
+    """Hat der Rechner eine NVIDIA-Grafikkarte mit Treiber, auf der Qwen Platz hat (9 GB)? Sonst bietet das Programm GLM-OCR an. Wie HatNvidia in installer.iss"""
     system = Path(os.environ.get("SystemRoot") or "C:/Windows") / "System32" / "nvidia-smi.exe"
-    return system.is_file() or shutil.which("nvidia-smi") is not None
+    if not (system.is_file() or shutil.which("nvidia-smi")):
+        return False
+    speicher = _nvidia_speicher()
+    return not speicher or max(speicher) >= 9 * 2 ** 30
+
+
+def _nvidia_speicher():
+    """Speicher der NVIDIA-Grafikkarten in Byte, aus der Registry: nvidia-smi zu fragen weckt auf Laptops erst die Karte und dauert"""
+    out = []
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}") as karten:
+            for i in range(winreg.QueryInfoKey(karten)[0]):
+                try:
+                    with winreg.OpenKey(karten, winreg.EnumKey(karten, i)) as k:
+                        if winreg.QueryValueEx(k, "ProviderName")[0] == "NVIDIA":
+                            out.append(int(winreg.QueryValueEx(k, "HardwareInformation.qwMemorySize")[0]))
+                except (OSError, ValueError, TypeError):
+                    pass
+    except (OSError, ImportError):
+        pass
+    return out
 
 
 def _modelle():
@@ -1699,6 +1733,8 @@ class VLDienst(PaddleDienst):
     wird, bleibt beim Ergebnis ohne VL; nach MAX_FAILURES Fehlschlägen liest der Lauf ohne VL weiter. Ist Qwen eingerichtet
     (qwen), liest es die Blöcke, die das Layoutmodell von PaddleOCR-VL findet; scheitert es, liest PaddleOCR-VL weiter."""
 
+    ORT, FRIST = "gpu", VL_TIMEOUT
+
     def __init__(self, log=print):
         super().__init__(log)
         self.liest = "PaddleOCR-VL"                     # wer die Blöcke liest: "Qwen" oder "PaddleOCR-VL"
@@ -1730,21 +1766,24 @@ class VLDienst(PaddleDienst):
             self._stop()
             return False
 
+    def _aufruf(self):
+        """(Befehl, Umgebung) des Dienstes"""
+        env = dict(os.environ, PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK="True")
+        modelle = _vl_modelle()
+        if modelle is not None:                         # von grafikkarte_einrichten.cmd geladen
+            env["PADDLE_PDX_CACHE_HOME"] = str(modelle)
+        q = None if self.ohne_qwen else qwen()
+        self.liest = "Qwen" if q else "PaddleOCR-VL"
+        if self.ohne_qwen and not paddle_vl_da():
+            raise RuntimeError(T("kein weiteres Modell eingerichtet"))
+        return [str(vl_python()), "-I", "-X", "utf8", str(_vl_script()), *(["--qwen", *map(str, q)] if q else [])], env
+
     def _start(self):
         self.generation = getattr(self, "generation", 0) + 1   # gemerkte Layouts gelten nur im selben Prozess
         self.laedt = True                               # (eine Seite, die währenddessen kommt, meldet das: _anfrage)
         try:
-            env = dict(os.environ, PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK="True")
-            modelle = _vl_modelle()
-            if modelle is not None:                     # von grafikkarte_einrichten.cmd geladen
-                env["PADDLE_PDX_CACHE_HOME"] = str(modelle)
-            q = None if self.ohne_qwen else qwen()
-            self.liest = "Qwen" if q else "PaddleOCR-VL"
-            if self.ohne_qwen and not paddle_vl_da():
-                raise RuntimeError(T("kein weiteres Modell eingerichtet"))
-            self.proc = subprocess.Popen([str(vl_python()), "-I", "-X", "utf8", str(_vl_script()),
-                                          *(["--qwen", *map(str, q)] if q else [])],
-                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            befehl, env = self._aufruf()
+            self.proc = subprocess.Popen(befehl, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                          env=env, creationflags=NO_WINDOW, text=True, encoding="utf-8")
             self.answers = queue.Queue()
             threading.Thread(target=self._read, args=(self.proc, self.answers), daemon=True).start()
@@ -1809,7 +1848,7 @@ class VLDienst(PaddleDienst):
                         beginnt()
                     self.proc.stdin.write(json.dumps(nachricht) + "\n")
                     self.proc.stdin.flush()
-                    msg = self._answer(VL_TIMEOUT)
+                    msg = self._answer(self.FRIST)
                 if msg is None:
                     raise RuntimeError(T("keine Antwort"))
                 if "fehler" in msg:
@@ -1831,6 +1870,43 @@ class VLDienst(PaddleDienst):
 
     def formeln(self, rgb, beginnt=None):
         return None
+
+
+class HandschriftDienst(VLDienst):
+    """Handschrift ohne NVIDIA-Grafikkarte (hs_leser.py): GLM-OCR auf dem Prozessor oder seiner Grafikeinheit, in der Umgebung von PaddleOCR. Fragen und
+    Antworten wie bei VLDienst."""
+    ORT, FRIST = "cpu", 1800
+
+    def __init__(self, log=print):
+        super().__init__(log)
+        self.liest = "GLM-OCR"
+
+    def _aufruf(self):
+        env = dict(os.environ, PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK="True", OMP_WAIT_POLICY="PASSIVE")
+        return [str(paddle_python()), "-I", "-X", "utf8", str(_hs_script()), str(hs_ordner()), str(hs_faeden())], env
+
+    def _bereit(self):
+        return PaddleDienst._bereit(self)
+
+    def _anfrage(self, *a, **k):
+        msg = super()._anfrage(*a, **k)
+        if msg and msg.get("ausgewichen"):
+            self.log("  " + T("Hinweis: Die Grafikeinheit ist ausgefallen, Handschrift liest jetzt der Prozessor.") + "\n")
+        return msg
+
+
+def hs_geraet():
+    """Worauf GLM-OCR rechnet (die Probe beim Einrichten hat es gewählt, hs_leser.py): "Vulkan0", … oder "" für den Prozessor"""
+    try:
+        return json.loads((hs_ordner() / "geraet.json").read_text(encoding="utf-8"))["geraet"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
+def hs_faeden():
+    """So viele Threads rechnen Handschrift: wie bei PaddleOCR drei Viertel der logischen Kerne (8 Kerne, eine Heftseite: 6 Threads 12,6 s, 8: 12,2 s,
+    16: 10,5 s; der gelesene Text ist immer gleich)"""
+    return _paddle_threads()
 
 
 class FormelDienstGPU(PaddleDienst):
@@ -1941,12 +2017,13 @@ class Lesedienste:
 
     def __init__(self, log=print, frei_bytes=0):
         self.log = log
-        self.zwei = (os.cpu_count() or 4) >= ZWEI_AB_KERNEN and frei_bytes >= 2 * PADDLE_RESERVE + ZWEI_SPEICHER
+        self.zwei = self._reicht_fuer_zwei(frei_bytes)
         self._prozessordienste()
         self.lock = threading.Lock()
         self.gelesen = {}                            # Prüfsumme des Bilds -> Zeilen
         self.formeln_gelesen = {}                    # Prüfsumme des Bilds -> Formelbereiche
         self.mit_formeln = False                     # liest der erste Dienst auch Formeln (mehr Arbeitsspeicher)?
+        self.mit_handschrift = False                 # ... und ein Modell auf dem Prozessor Handschrift (HandschriftDienst)?
         self.vl_dienst = None                        # PaddleOCR-VL auf der Grafikkarte (erst bei der ersten Anfrage)
         self.vl_gelesen = {}                         # Prüfsumme des Bilds -> Blöcke von PaddleOCR-VL
         self.formel_gpu = None                       # Formelerkennung auf der Grafikkarte (formeln_auf_gpu)
@@ -1954,6 +2031,10 @@ class Lesedienste:
         self.grafik = threading.Lock() if GPU_NACHEINANDER else None   # (je nur einer rechnet)
         self.gestartet = self.beendet = False
         self.seiten = 0                              # Seiten mit Bildinhalt (setzt die Engine, sobald sie sie kennt)
+
+    @staticmethod
+    def _reicht_fuer_zwei(frei_bytes):
+        return (os.cpu_count() or 4) >= ZWEI_AB_KERNEN and frei_bytes >= 2 * PADDLE_RESERVE + ZWEI_SPEICHER
 
     def _melde(self, msg):
         self.log(msg)                                # (die Dienste melden so in das Protokoll der laufenden Datei)
@@ -1974,7 +2055,7 @@ class Lesedienste:
         alte = []
         with self.lock:
             self.log = log
-            self.zwei = (os.cpu_count() or 4) >= ZWEI_AB_KERNEN and frei_bytes >= 2 * PADDLE_RESERVE + ZWEI_SPEICHER
+            self.zwei = self._reicht_fuer_zwei(frei_bytes)
             self.gestartet = False
             self.seiten = 0
             self.gelesen.clear()
@@ -1997,7 +2078,7 @@ class Lesedienste:
 
     def speicher(self):
         """Arbeitsspeicher, den die Dienste höchstens belegen (Byte)."""
-        return (2 if self.zwei else 1) * PADDLE_RESERVE + (FORMEL_RESERVE if self.mit_formeln else 0)
+        return (2 if self.zwei else 1) * PADDLE_RESERVE + (FORMEL_RESERVE if self.mit_formeln else 0) + (HS_RESERVE if self.mit_handschrift else 0)
 
     def belegt(self):
         """Arbeitsspeicher, den die laufenden Dienste gerade belegen (Byte)."""
@@ -2159,8 +2240,8 @@ class Lesedienste:
             if self.beendet:
                 return None
             if self.vl_dienst is None:
-                self.vl_dienst = VLDienst(self._melde)
-                self.vl_dienst.grafik = self.grafik
+                self.vl_dienst = VLDienst(self._melde) if vl_verfuegbar() else HandschriftDienst(self._melde)
+                self.vl_dienst.grafik = self.grafik if vl_verfuegbar() else None
             return self.vl_dienst
 
     def _alle(self):

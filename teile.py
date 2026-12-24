@@ -38,8 +38,9 @@ HERE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__
 LADEN = HERE / "laden"                                  # angefangene Downloads; leer wird der Ordner gelöscht
 GPU, GPU_NEU = HERE / "paddle_gpu", HERE / "paddle_gpu.neu"
 ENTFERNT = HERE / "entfernt"                            # hierher verschobene Module, bis sie gelöscht sind
-NAMEN = {"folien": "PaddleOCR", "formeln": "Formeln erkennen", "vl": "Handschrift mit Grafikkarte"}
-BRAUCHT = {"folien": (), "formeln": ("folien",), "vl": ("folien",)}
+HANDSCHRIFT, HANDSCHRIFT_NEU = HERE / "handschrift", HERE / "handschrift.neu"
+NAMEN = {"folien": "PaddleOCR", "formeln": "Formeln erkennen", "vl": "Handschrift mit Grafikkarte", "hs": "Handschrift erkennen"}      # vl: Qwen, hs: GLM-OCR
+BRAUCHT = {"folien": (), "formeln": ("folien",), "vl": ("folien",), "hs": ("folien",)}
 
 LLAMA = "https://github.com/ggml-org/llama.cpp/releases/download/b13655/"                # MIT-Lizenz; dazu CUDA-Bibliotheken von NVIDIA
 QWEN = "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/"    # Apache-2.0
@@ -48,6 +49,17 @@ QWEN_DATEIEN = [  # (Adresse, Größe, SHA-256)
     (LLAMA + "cudart-llama-bin-win-cuda-12.4-x64.zip", 391443627, "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"),
     (QWEN + "mmproj-F16.gguf", 918166080, "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f"),
     (QWEN + "Qwen3.5-9B-UD-Q4_K_XL.gguf", 5966095584, "6f5d30666c2d8ae16a306e616d95341dcf3cc46810df84d7e6f5a7d1e4c1b293"),
+]
+GLM = "https://huggingface.co/ggml-org/GLM-OCR-GGUF/resolve/65a42de1148dbed2297e922b5dbc7d9b70c36578/"      # MIT
+LAYOUT = "https://huggingface.co/PaddlePaddle/PP-DocLayout_plus-L/resolve/aa52b8528c84f9b1a34ac3a88fe0e576edb9d11d/"      # Apache-2.0
+HS_DATEIEN = [
+    (LLAMA + "llama-b13655-bin-win-vulkan-x64.zip", 31158741, "61fe6f444d2e2e818a89f4b61a2f549ea5ecda89ad79062b342c6be85e4590e9"),      # für Prozessor und Vulkan
+    (LAYOUT + "config.json", 6074, "adc92346e7ecc5d54dc9ed224c754c9237f56e5d88b0c9208db08cb315d66c09"),
+    (LAYOUT + "inference.yml", 1838, "d60f782a16f96afb27e8280399899a94c3e9ffc694ffb2f913ea00af1c522f1e"),
+    (LAYOUT + "inference.json", 1081621, "99bd09c0a1b9e88d35c65c305b91711d98055fc94b4a6eecd50da02e04729384"),
+    (LAYOUT + "inference.pdiparams", 129307978, "24ca3e2e442164505e250deef59f7ee9a54ea12dd32875c9cd6155d959dc97da"),
+    (GLM + "mmproj-GLM-OCR-Q8_0.gguf", 484403648, "9c4b58e33e316ed142eb5dcb41abec3844d3e6e5dc361ffb782c3fa9d175141f"),
+    (GLM + "GLM-OCR-Q8_0.gguf", 950433408, "45bc244a6446aff850521dc41f18bc8d7105ad5f0c2c8c28af04e7cc4f4d50b1"),
 ]
 # Nur was llama-server braucht, nicht die übrigen Programme der ZIP
 QWEN_BRAUCHT = ("llama-server.exe", "llama-server-impl.dll", "llama-common.dll", "llama.dll", "mtmd.dll", "libomp.dll", "ggml", "cublas",
@@ -114,8 +126,8 @@ def beigelegt():
 
 def ladbar(name):
     """Lässt sich der Teil hier dazuladen? (Ob er fehlt, weiß folienmodus.py; ob es eine Grafikkarte gibt, grafikkarte())"""
-    if name == "vl":
-        return (HERE / "grafikkarte_versionen.txt").is_file() and (beigelegt() or "folien" in katalog())
+    if name in ("vl", "hs"):
+        return (name == "hs" or (HERE / "grafikkarte_versionen.txt").is_file()) and (beigelegt() or "folien" in katalog())
     return name in katalog()
 
 
@@ -127,6 +139,8 @@ def groesse(name):
     """So viele Bytes lädt der Teil"""
     if name == "vl":
         return int(PAKETE + sum(g for _, g, _ in QWEN_DATEIEN))
+    if name == "hs":
+        return sum(g for _, g, _ in HS_DATEIEN)
     return katalog().get(name, {}).get("groesse", 0)
 
 
@@ -136,6 +150,8 @@ def fehlend(name):
         if name == "vl":
             q = (GPU if GPU.is_dir() else GPU_NEU) / "qwen.neu"
             return groesse(name) - sum(p.stat().st_size for p in q.glob("*") if p.suffix in (".teil", ".gguf"))
+        if name == "hs":
+            return groesse(name) - sum(p.stat().st_size for p in HANDSCHRIFT_NEU.rglob("*") if p.suffix in (".teil", ".gguf", ".pdiparams"))
         return groesse(name) - (LADEN / f"{name}.zip.teil").stat().st_size
     except OSError:
         return groesse(name)
@@ -374,29 +390,48 @@ def _pakete(python, melde, abbruch):
         raise Fehler(T("Die Pakete für die Grafikkarte ließen sich nicht laden: {grund}", grund=grund[:300]))
 
 
-def _qwen_laden(ordner, melde, abbruch):
-    """llama.cpp und Qwen nach ordner\\qwen (bis alles da ist: qwen.neu)"""
-    ziel, neu = ordner / "qwen", ordner / "qwen.neu"
-    if (ziel / "llama-server.exe").is_file() and all((ziel / _qwen_name(u)).is_file() for u, *_ in QWEN_DATEIEN if u.endswith(".gguf")):
-        return
+def _modell_da(ordner, dateien):
+    return (ordner / "llama-server.exe").is_file() and all((ordner / _qwen_name(u)).is_file() for u, *_ in dateien if u.endswith(".gguf"))
+
+
+def _modell_laden(dateien, neu, melde, abbruch):
+    """llama.cpp (aus ihren ZIPs nur, was der Server braucht) und die Dateien eines Modells in den Ordner neu, das Layoutmodell nach neu\\layout"""
     neu.mkdir(parents=True, exist_ok=True)
     da = 0
-    for url, groesse, sha in QWEN_DATEIEN:
+    for url, groesse, sha in dateien:
         name = _qwen_name(url)
         merker = neu / (name + ".entpackt")
         if not merker.exists():
-            hole(url, neu / name, groesse, sha, lambda b, da=da: melde(da + b), abbruch)
+            hole(url, neu / ("layout" if url.startswith(LAYOUT) else "") / name, groesse, sha, lambda b, da=da: melde(da + b), abbruch)
             if name.endswith(".zip"):
                 with zipfile.ZipFile(neu / name) as z:
                     for i in z.infolist():
                         if not i.is_dir() and Path(i.filename).name.startswith(QWEN_BRAUCHT):
-                            with z.open(i) as quelle, open(neu / Path(i.filename).name, "wb") as f:
+                            ziel = neu / ("vulkan" if "vulkan" in i.filename else "") / Path(i.filename).name        # (eigener Ordner: hs_leser.VULKAN)
+                            ziel.parent.mkdir(exist_ok=True)
+                            with z.open(i) as quelle, open(ziel, "wb") as f:
                                 shutil.copyfileobj(quelle, f, 1 << 20)
                 (neu / name).unlink()
                 merker.touch()
         da += groesse
         melde(da)
-    _einsetzen(neu, ziel)
+
+
+def _lade_handschrift(melde, abbruch):
+    """hs: llama.cpp, Layoutmodell und GLM-OCR, dann eine Probe. Sie entscheidet auch, ob die Grafikeinheit liest (hs_leser.py, geraet.json)"""
+    alles = groesse("hs")
+    _platz(fehlend("hs") + 0.2e9)
+    _modell_laden(HS_DATEIEN, HANDSCHRIFT_NEU, lambda da: melde(T("wird geladen: {stand}", stand=von(da, alles)), da / alles * 0.95), abbruch)
+    melde(T("Probe: Prozessor oder Grafikeinheit …"), 0.96)
+    for p in HANDSCHRIFT_NEU.glob("*.entpackt"):
+        p.unlink()
+    leser = next(p for p in (HERE / "quellcode" / "hs_leser.py", HERE / "hs_leser.py") if p.is_file())
+    code, letzte = _laufen([folienmodus.paddle_python(), "-I", "-X", "utf8", leser, HANDSCHRIFT_NEU, folienmodus.hs_faeden(), "--probe"], abbruch,
+                           PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK="True")
+    if code:
+        raise Fehler(T("Die Probe ist gescheitert. Meist fehlt Arbeitsspeicher (nötig sind 4 GB frei): andere Programme schließen und noch einmal versuchen.")
+                     + (f" ({letzte[-1][:200]})" if letzte else ""))
+    _einsetzen(HANDSCHRIFT_NEU, HANDSCHRIFT)
 
 
 def _lade_grafikkarte(melde, abbruch):
@@ -423,7 +458,9 @@ def _lade_grafikkarte(melde, abbruch):
             raise Fehler(T("Die Grafikkarte lässt sich nicht nutzen. Meist ist ihr Treiber zu alt: den aktuellen von nvidia.com installieren.")
                          + (f" ({letzte[-1][:200]})" if letzte else ""))
         _weg(LADEN / "pip")
-    _qwen_laden(ordner, lambda da: stand(PAKETE + da), abbruch)
+    if not _modell_da(ordner / "qwen", QWEN_DATEIEN):
+        _modell_laden(QWEN_DATEIEN, ordner / "qwen.neu", lambda da: stand(PAKETE + da), abbruch)
+        _einsetzen(ordner / "qwen.neu", ordner / "qwen")
     melde(T("Probe auf der Grafikkarte …"), 0.96)
     q = ordner / "qwen"
     leser = next(p for p in (HERE / "quellcode" / "vl_leser.py", HERE / "vl_leser.py") if p.is_file())
@@ -442,6 +479,8 @@ def lade(name, melde, abbruch=lambda: False):
     try:
         if name == "vl":
             _lade_grafikkarte(melde, abbruch)
+        elif name == "hs":
+            _lade_handschrift(melde, abbruch)
         else:
             _lade_zip(name, melde, abbruch)
     except (OSError, zipfile.BadZipFile) as e:
@@ -458,7 +497,7 @@ def ordner(name):
     """Ordner eines geladenen Moduls. Leer, wenn es fehlt oder nicht zu diesem Programmordner gehört (Umgebungsvariablen, die venv „paddle“
     eines Entwicklungsordners): Dann gibt es hier nichts zu entfernen."""
     modelle = HERE / "paddle" / "modelle" / "official_models"
-    return [p for p in {"folien": [HERE / "paddle"] if beigelegt() else [], "vl": [GPU],
+    return [p for p in {"folien": [HERE / "paddle"] if beigelegt() else [], "vl": [GPU], "hs": [HANDSCHRIFT],
                         "formeln": [modelle / m for m in folienmodus.FORMEL_MODELLE] if beigelegt() else []}[name] if p.is_dir()]
 
 

@@ -22,6 +22,8 @@
 !/paddle_einrichten.cmd
 !/paddle_versionen.txt
 !/vl_leser.py
+!/hs_leser.py
+!/schreiber.py
 !/teile.py
 !/aktualisieren.py
 !/sprache.py

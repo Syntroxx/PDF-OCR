@@ -26,15 +26,17 @@ DESIGN_WAHL = (("auto", "Wie Windows"), ("hell", "Hell"), ("dunkel", "Dunkel"))
 SPRACHE_WAHL = (("auto", "Wie Windows"), ("de", "Deutsch"), ("en", "English"))
 MODULE_WAHL = (("folien", "PaddleOCR", "Liest Scans und Bilder bei Genauigkeit „Maximal“."),
                ("formeln", "Formelerkennung", "Schreibt Formeln als lesbaren Text. Braucht PaddleOCR."),
-               ("vl", "Handschrifterkennung mit Qwen", "Liest Handschrift auf der NVIDIA-Grafikkarte. Braucht PaddleOCR."))
+               ("vl", "Handschrifterkennung mit Qwen", "Liest Handschrift auf der NVIDIA-Grafikkarte. Braucht PaddleOCR."),
+               ("hs", "Handschrifterkennung mit GLM-OCR", "Liest Handschrift auch ohne NVIDIA-Grafikkarte. Braucht PaddleOCR."))
 
 
 def genau_wahl(app):
     """Stufen der Genauigkeit für ein Auswahlfeld; „Maximal“ nur, wenn PaddleOCR da ist oder sich laden lässt (dann steht dabei, wie viel).
-    Liest auch Qwen mit, sagt es die Erklärung."""
-    qwen = " " + T("Handschrift liest dabei Qwen auf der Grafikkarte.") if app.vl_ok and app.var_vl.get() else ""
+    Liest auch ein Modell für Handschrift mit, sagt es die Erklärung."""
+    hand = "" if not (app.vl_ok and app.var_vl.get()) else " " + (
+        T("Handschrift liest dabei Qwen auf der Grafikkarte.") if app.schreiber == "Qwen" else T("Handschrift liest dabei GLM-OCR."))
     laden = " " + T("Lädt zuerst PaddleOCR ({menge}).", menge=teile.menge(teile.fehlend("folien"))) if "folien" in app.fehlt else ""
-    return [(w, T(t), T(h) + (qwen + laden if w == "maximal" else "")) for w, t, h in STUFEN_WAHL if w != "maximal" or app.folien_ok or laden]
+    return [(w, T(t), T(h) + (hand + laden if w == "maximal" else "")) for w, t, h in STUFEN_WAHL if w != "maximal" or app.folien_ok or laden]
 
 
 class Einstellungen(tk.Frame):
@@ -104,8 +106,10 @@ class Einstellungen(tk.Frame):
         for name, var, da, text in (
                 ("formeln", a.var_formeln, a.formeln_ok, T("Schreibt Formeln als lesbaren Text, z. B. √(5² + 2²) = √29. Rund 8 Sekunden je Formel, mit "
                                                           "Grafikkarte viel schneller.")),
-                ("vl", a.var_vl, a.vl_ok, T("Seiten, die nach Handschrift aussehen, liest zusätzlich das Modell Qwen auf der NVIDIA-Grafikkarte, 20 bis 40 "
-                                            "Sekunden je Seite. Formeln und PaddleOCR rechnen dann auch dort."))):
+                ("vl", a.var_vl, a.schreiber == "Qwen", T("Seiten, die nach Handschrift aussehen, liest zusätzlich das Modell Qwen auf der NVIDIA-Grafikkarte, 20 bis 40 "
+                                            "Sekunden je Seite. Formeln und PaddleOCR rechnen dann auch dort.")),
+                ("hs", a.var_vl, a.schreiber == "GLM-OCR", T("Seiten, die nach Handschrift aussehen, liest zusätzlich das Modell GLM-OCR, je nach Rechner in zehn "
+                                                             "Sekunden bis zwei Minuten je Seite."))):
             if da:
                 self._zeile(s, name, T(teile.NAMEN[name]), text, lambda p, v=var: ui.Toggle(p, v))
             elif name in a.fehlt:
@@ -250,7 +254,7 @@ class Einstellungen(tk.Frame):
     def zusatz_zeigen(self):
         """Formeln und Handschrift sind grau, solange die Genauigkeit nicht „Maximal“ ist (fehlende Teile lassen sich trotzdem einschalten)"""
         an = self.app.var_genau.get() == "maximal"
-        for name in ("formeln", "vl"):
+        for name in ("formeln", "vl", "hs"):
             if name in self.zeilen and name not in self.app.fehlt:
                 schalter, lbl = self.zeilen[name]
                 schalter.sperre(not an)

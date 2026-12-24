@@ -131,11 +131,13 @@ def parse_hocr(text):
 
 def tess_env(threads=1):
     env = os.environ.copy()
-    env["TESSDATA_PREFIX"] = str(TESSDATA)
+    env["TESSDATA_PREFIX"] = str(TESSDATA) if _TESS_CWD is None else TESSDATA.name
     env["OMP_THREAD_LIMIT"] = str(threads)
     return env
 
 
+# Tesseract findet seine Sprachdaten nicht, wenn im Pfad Zeichen stehen, die nicht zur Sprache von Windows gehören (C:\Users\Uğur\…): dann ab diesem Ordner
+_TESS_CWD = None if str(TESSDATA).isascii() else str(TESSDATA.parent)
 _running = set()
 _running_lock = threading.Lock()
 _aborted = threading.Event()        # gesetzt von kill_running(): danach startet kein Tesseract mehr
@@ -147,7 +149,7 @@ def _run(cmd, data, threads, timeout=None):
     if _aborted.is_set():
         raise OcrError(T("Abgebrochen"))
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         env=tess_env(threads), creationflags=NO_WINDOW)
+                         env=tess_env(threads), cwd=_TESS_CWD, creationflags=NO_WINDOW)
     with _running_lock:
         _running.add(p)
     if _aborted.is_set():           # Abbruch kam zwischen Start und Eintragen
@@ -2533,7 +2535,7 @@ def _vl_an(dienst, vl=None):
     vl=None (Prüfwerkzeuge): Umgebungsvariable PDF_OCR_VL=1."""
     if vl is None:
         vl = os.environ.get("PDF_OCR_VL") == "1"
-    return dienst is not None and bool(vl) and folienmodus.vl_verfuegbar()
+    return dienst is not None and bool(vl) and (folienmodus.vl_verfuegbar() or folienmodus.hs_ordner() is not None)
 
 
 def _vl_lesen(dienst, rgb, rahmen, px_per_pt, img_rot, pimg, report, words):
@@ -2546,11 +2548,12 @@ def _vl_lesen(dienst, rgb, rahmen, px_per_pt, img_rot, pimg, report, words):
     kostete nur Zeit, auf dicht bedruckten Seiten über eine Minute je Seite (Entwicklungsseiten aus Moodle, 2026-12-15: nötig
     waren 7 % der erzeugten Zeichen, auf 41 von 55 Seiten kein Block). Das Modell liest jeden Block für sich: Ein Block
     liest sich allein genau wie in der ganzen Seite (geprüft)."""
-    report("v", 0.0, T("wartet auf die Grafikkarte"))
+    ort = "gpu" if folienmodus.vl_verfuegbar() else "cpu"
+    report("v", 0.0, T("wartet auf die Grafikkarte") if ort == "gpu" else T("wartet auf das Handschrift-Modell"))
     t0 = time.perf_counter()
     lay = dienst.vl_layout(rgb[rahmen[1]:rahmen[3], rahmen[0]:rahmen[2]] if rahmen else rgb,
-                           beginnt=lambda: report("v", 0.0, T("Handschrift suchen"), uhr=True, ort="gpu"),
-                           startet=lambda: report("v", 0.0, T("Handschrift-Modell startet"), ort="gpu"))
+                           beginnt=lambda: report("v", 0.0, T("Handschrift suchen"), uhr=True, ort=ort),
+                           startet=lambda: report("v", 0.0, T("Handschrift-Modell startet"), ort=ort))
     if not lay:
         ZEITEN.seit("vl", t0)
         return []
@@ -2565,7 +2568,7 @@ def _vl_lesen(dienst, rgb, rahmen, px_per_pt, img_rot, pimg, report, words):
 
     def lies(boxen, weiter=False):
         roh = dienst.vl_lesen(nummer, boxen, weiter=weiter,
-                              beginnt=lambda: report("v", 0.0, T("Handschrift lesen"), uhr=True, ort="gpu"))
+                              beginnt=lambda: report("v", 0.0, T("Handschrift lesen"), uhr=True, ort=ort))
         out = []
         for art, box, t in roh or []:
             if art in VL_OHNE or VL_WIEDER.search("".join(t.split())):
@@ -3954,9 +3957,10 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, dien
         if dienst is not None:
             dienst.seiten = bildseiten
         vl_an = _vl_an(dienst, vl)
-        if vl_an and ZEILEN_GPU:
+        mit_gpu = vl_an and folienmodus.vl_verfuegbar()       # sonst liest nur die Handschrift ein Modell, auf dem Prozessor
+        if mit_gpu and ZEILEN_GPU:
             dienst.zeilen_auf_gpu()            # Start im Hintergrund, während die ersten Seiten gelesen werden
-        if formeln and vl_an and FORMELN_GPU:
+        if formeln and mit_gpu and FORMELN_GPU:
             dienst.formeln_auf_gpu()           # ebenso
         if vl_an and bildseiten:
             dienst.vl_vorstarten()             # ebenso (Seiten mit eigenem Bildinhalt liest das Modell fast immer mit)
@@ -4228,6 +4232,12 @@ def process_pdf(src, dst, log=print, progress=None, cancel=None, auto_rotate=Tru
                         if sitzung is not None:
                             sitzung.dienst = dienst
                     dienst.mit_formeln = formeln
+                    dienst.mit_handschrift = _vl_an(dienst, vl) and not folienmodus.vl_verfuegbar()
+                    if dienst.mit_handschrift and free < folienmodus.PADDLE_RESERVE + folienmodus.HS_RESERVE:
+                        dienst.mit_handschrift = vl = False
+                        log("  " + T("Hinweis: Zu wenig freier Arbeitsspeicher für die Handschrift (frei: {frei} GB, nötig etwa {gb} GB). Gelesen wird ohne "
+                                     "GLM-OCR; andere Programme zu schließen hilft.", frei=komma(free / 2 ** 30),
+                                     gb=komma((folienmodus.PADDLE_RESERVE + folienmodus.HS_RESERVE) / 2 ** 30)) + "\n")
                     if free < folienmodus.PADDLE_RESERVE + 2 ** 30:
                         log("  " + T("Hinweis: PaddleOCR braucht bis zu {gb} GB Arbeitsspeicher (frei: {frei} GB). Reicht er nicht, werden Seiten ohne "
                                      "PaddleOCR gelesen; andere Programme zu schließen hilft.", frei=komma(free / 2 ** 30),

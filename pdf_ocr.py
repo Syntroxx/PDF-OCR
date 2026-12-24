@@ -10,7 +10,7 @@ Fehlt ein Teil (PaddleOCR, Formeln, Handschrift mit Grafikkarte), lädt ihn die 
 Texte stehen hier auf Deutsch und laufen durch T() (sprache.py, Englisch in texte_en.py).
 """
 
-__version__ = "2.4.0"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
+__version__ = "2.5.0"      # MAJOR.MINOR.PATCH; build_portable.py übernimmt sie in die Anleitung
 
 import atexit
 import ctypes
@@ -51,7 +51,7 @@ ERSTSTART = engine.HERE / "erststart.json"             # vom Installer: gewählt
 STUFEN = ("schnell", "normal", "maximal")              # Genauigkeit; "maximal" liest zusätzlich mit PaddleOCR (engine: folien)
 DEFAULTS = {"suffix": "_OCR", "genauigkeit": "maximal", "auto_rotate": True, "open_folder": True,
             "fraktur": "auto", "formeln": True,                  # Formeln erkennen (nur bei "maximal", PP-FormulaNet)
-            "vl": True,                                      # Handschrift mit Grafikkarte (Qwen)
+            "vl": True,                                      # Handschrift mit einem eigenen Modell (Qwen oder GLM-OCR)
             "auto_save": True,                               # Ergebnis gleich neben dem Original speichern
             "last_open_dir": "", "last_export_dir": "",
             "geometry": "", "skala": 0.0, "maximiert": False,  # Fenster: Lage in Pixeln, Skalierung des Bildschirms dabei
@@ -230,7 +230,7 @@ STATUS_TEXT = {WAITING: "wartet", FAILED: "Fehler", CANCELLED: "abgebrochen"}
 STATUS_ICON = {WAITING: "wait", RUNNING: "run", DONE: "done", FAILED: "fail", CANCELLED: "cancel"}
 # Was an einem fertigen Ergebnis auffällt (item["note"])
 SCHON_DURCHSUCHBAR, KEIN_TEXT, ACHTUNG = "durchsuchbar", "leer", "achtung"
-LADE_NAMEN = {"folien": "PaddleOCR", "formeln": "Formelerkennung", "vl": "Handschrifterkennung"}        # Module in Statuszeile und Meldungen
+LADE_NAMEN = {"folien": "PaddleOCR", "formeln": "Formelerkennung", "vl": "Handschrifterkennung", "hs": "Handschrifterkennung"}        # Module in Statuszeile und Meldungen
 RING_MS = 350                   # so lange läuft der Fortschrittsring einem neu gemeldeten Stand nach
 DETAILS_HOEHE = 200             # Höhe der aufgeklappten Details (Punkte)
 
@@ -588,9 +588,12 @@ class App(tk.Tk):
         """Welche Teile sind da (…_ok), welche lassen sich dazuladen (fehlt)?"""
         self.folien_ok, self.folien_why = folienmodus.verfuegbar()
         self.formeln_ok = self.folien_ok and folienmodus.formeln_verfuegbar()
-        self.vl_ok = self.folien_ok and folienmodus.vl_verfuegbar() and folienmodus.qwen() is not None
-        da = {"folien": self.folien_ok, "formeln": self.formeln_ok, "vl": self.vl_ok}
-        self.fehlt = [n for n in teile.NAMEN if not da[n] and teile.ladbar(n) and (n != "vl" or folienmodus.nvidia_da())]
+        qwen = self.folien_ok and folienmodus.vl_verfuegbar() and folienmodus.qwen() is not None
+        glm = self.folien_ok and folienmodus.hs_ordner() is not None
+        self.schreiber = "Qwen" if qwen else "GLM-OCR" if glm else ""        # wer Handschrift liest: auf der Grafikkarte oder auf dem Prozessor
+        self.vl_ok = bool(self.schreiber)
+        da, nvidia = {"folien": self.folien_ok, "formeln": self.formeln_ok, "vl": qwen, "hs": glm}, folienmodus.nvidia_da()
+        self.fehlt = [n for n in teile.NAMEN if not da[n] and teile.ladbar(n) and n != ("hs" if nvidia else "vl")]
 
     def teil_stand(self, name):
         """Zeile unter der Einstellung für einen fehlenden Teil: was Einschalten bewirkt oder wie weit das Laden ist"""
@@ -613,7 +616,7 @@ class App(tk.Tk):
         self.sett.zusatz_zeigen()
 
     def _stufen_neu(self):
-        """Erklärung zu „Maximal“ in beiden Auswahlfeldern: Sie nennt Qwen, wenn es mitliest"""
+        """Erklärung zu „Maximal“ in beiden Auswahlfeldern: Sie nennt das Modell für Handschrift, wenn es mitliest"""
         for feld in (self.genau_feld, self.sett.zeilen["folien"][0]):
             feld.options = genau_wahl(self)
 
@@ -626,7 +629,10 @@ class App(tk.Tk):
         if self.modul_weg:
             return T("wird entfernt …") if name == self.modul_weg or name in teile.abhaengige(self.modul_weg) else T("geladen"), ""
         g = self.modul_groesse.get(name)
-        return T("geladen, belegt {menge}", menge=teile.menge(g)) if g else T("geladen"), T("Entfernen")
+        text = T("geladen, belegt {menge}", menge=teile.menge(g)) if g else T("geladen")
+        if name == "hs":
+            text += " · " + (T("rechnet auf der Grafikeinheit") if folienmodus.hs_geraet() else T("rechnet auf dem Prozessor"))
+        return text, T("Entfernen")
 
     def modul_knopf(self, name):
         if name in self.teil_schlange:
@@ -768,7 +774,7 @@ class App(tk.Tk):
                 self.modul_groesse.clear()
                 self._teile_pruefen()
                 if name != "folien":                        # (bei „folien“ steht die Wahl schon auf „Maximal“)
-                    {"formeln": self.var_formeln, "vl": self.var_vl}[name].set(True)
+                    {"formeln": self.var_formeln, "vl": self.var_vl, "hs": self.var_vl}[name].set(True)
                 self.store_settings()
                 self.meldung.zeige(T("{teil} ist geladen und wird ab jetzt benutzt.", teil=T(LADE_NAMEN[name])))
                 ui.ueberblenden(self, lambda: self._umbauen(ui.IS_DARK))
@@ -1438,10 +1444,10 @@ class App(tk.Tk):
                 frac = page / max(pages, 1)
                 self.msgs.put(("item", iid, dict(frac=frac, detail=T("Wird erkannt · {prozent}", prozent=prozent(frac)))))
 
-            qwen = set()                    # Seiten, auf denen Qwen gelesen hat
+            handschrift = set()             # Seiten, auf denen das Modell für Handschrift gelesen hat
 
-            def activity(aktiv, name=str(it["rel"]), qwen=qwen):
-                qwen.update(a.seite for a in aktiv if a.text.startswith(T("Handschrift lesen")))
+            def activity(aktiv, name=str(it["rel"]), handschrift=handschrift):
+                handschrift.update(a.seite for a in aktiv if a.text.startswith(T("Handschrift lesen")))
                 self.msgs.put(("aktiv", name, aktiv))
 
             try:
@@ -1469,8 +1475,9 @@ class App(tk.Tk):
                 self.msgs.put(("item", iid, dict(status=DONE, detail="", result=dst, words=words, secs=secs,
                                                  pages=pages, note=note, exported=saved is not None, saved=saved,
                                                  save_failed=bool(save_error))))
-                if qwen:
-                    self.log("  " + Tn(len(qwen), "Mit Qwen gelesen: Seite {seiten}", "Mit Qwen gelesen: Seiten {seiten}", seiten=", ".join(map(str, sorted(qwen)))) + "\n")
+                if handschrift:
+                    self.log("  " + Tn(len(handschrift), "Mit {modell} gelesen: Seite {seiten}", "Mit {modell} gelesen: Seiten {seiten}", modell=self.schreiber,
+                                       seiten=", ".join(map(str, sorted(handschrift)))) + "\n")
                 text = {SCHON_DURCHSUCHBAR: T("War schon durchsuchbar"), KEIN_TEXT: T("Kein Text gefunden")}.get(note)
                 self.log("  " + (T("✔ {text} ({zeit})", text=text, zeit=fmt_duration(secs)) if text else
                                  T("✔ {woerter} erkannt ({zeit})", woerter=wort_zahl(words), zeit=fmt_duration(secs))) + "\n")

@@ -13,7 +13,7 @@ the text. The pages look the same as before.
 - **German and English**, detected page by page, and old prints in Fraktur type.
 - **Easy to check:** the window shows every page with the recognized words and their text.
 - **Formulas** become readable text such as `√(5² + 2²) = √29`.
-- **Handwriting** with the Qwen vision model on an NVIDIA graphics card (optional).
+- **Handwriting** on any PC (optional): the Qwen vision model on an NVIDIA graphics card, otherwise the smaller GLM-OCR.
 - User interface in English and German.
 
 ## Install
@@ -38,9 +38,10 @@ scans. Every word counts, including numbers and formulas.
 |---|---|
 | Printed, German: 80 pages from 53 documents | 97 % |
 | Printed, English: 40 pages from 28 documents | 96 % |
-| Handwriting, German: 48 pages from an open data set | 92 % |
+| Handwriting, German: 48 pages from an open data set, Qwen on an NVIDIA graphics card | 92 % |
+| The same pages, GLM-OCR without such a card | 82 % |
 
-Numbers for accuracy "Best". Handwriting needs the graphics card.
+Numbers for accuracy "Best".
 
 ## Command line
 

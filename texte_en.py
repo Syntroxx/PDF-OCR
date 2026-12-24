@@ -61,6 +61,8 @@ EN = {
     "Schreibt Formeln als lesbaren Text. Braucht PaddleOCR.": "Writes formulas as readable text. Needs PaddleOCR.",
     "Handschrifterkennung mit Qwen": "Handwriting recognition with Qwen",
     "Liest Handschrift auf der NVIDIA-Grafikkarte. Braucht PaddleOCR.": "Reads handwriting on the NVIDIA graphics card. Needs PaddleOCR.",
+    "Handschrifterkennung mit GLM-OCR": "Handwriting recognition with GLM-OCR",
+    "Liest Handschrift auch ohne NVIDIA-Grafikkarte. Braucht PaddleOCR.": "Reads handwriting even without an NVIDIA graphics card. Needs PaddleOCR.",
     "Laden": "Download",
     "geladen": "installed",
     "geladen, belegt {menge}": "installed, uses {menge}",
@@ -76,9 +78,12 @@ EN = {
     "{modul} ist entfernt, {menge} sind wieder frei.": "{modul} is removed, {menge} are free again.",
     "{modul} ließ sich nicht entfernen: {grund}": "{modul} could not be removed: {grund}",
     "Es wird gerade benutzt. Bitte warten, bis die Erkennung fertig ist, und noch einmal versuchen.": "It is in use. Please wait until recognition has finished and try again.",
-    "Mit Qwen gelesen: Seite {seiten}": "Read with Qwen: page {seiten}",
-    "Mit Qwen gelesen: Seiten {seiten}": "Read with Qwen: pages {seiten}",
+    "Mit {modell} gelesen: Seite {seiten}": "Read with {modell}: page {seiten}",
+    "Mit {modell} gelesen: Seiten {seiten}": "Read with {modell}: pages {seiten}",
     "Handschrift liest dabei Qwen auf der Grafikkarte.": "Handwriting is read by Qwen on the graphics card.",
+    "Handschrift liest dabei GLM-OCR.": "Handwriting is read by GLM-OCR.",
+    "rechnet auf der Grafikeinheit": "runs on the graphics unit",
+    "rechnet auf dem Prozessor": "runs on the processor",
     # ---- Laden
     "Lädt zuerst PaddleOCR ({menge}).": "First downloads PaddleOCR ({menge}).",
     "PaddleOCR ist noch nicht geladen, deshalb wird diesmal mit „Normal“ gelesen.": "PaddleOCR is not downloaded yet, so this time accuracy “Normal” is used.",
@@ -112,6 +117,8 @@ EN = {
     "„Maximal“ ist nicht eingerichtet: {grund}": "“Best” is not set up: {grund}",
     "Schreibt Formeln als lesbaren Text, z. B. √(5² + 2²) = √29. Rund 8 Sekunden je Formel, mit Grafikkarte viel schneller.":
         "Writes formulas as readable text, e.g. √(5² + 2²) = √29. About 8 seconds per formula, much faster with a graphics card.",
+    "Seiten, die nach Handschrift aussehen, liest zusätzlich das Modell GLM-OCR, je nach Rechner in zehn Sekunden bis zwei Minuten je Seite.":
+        "Pages that look like handwriting are also read by the GLM-OCR model, in ten seconds to two minutes per page depending on the computer.",
     "Seiten, die nach Handschrift aussehen, liest zusätzlich das Modell Qwen auf der NVIDIA-Grafikkarte, 20 bis 40 Sekunden je Seite. Formeln und "
     "PaddleOCR rechnen dann auch dort.":
         "Pages that look like handwriting are also read by the Qwen model on the NVIDIA graphics card, 20 to 40 seconds per page. Formulas and PaddleOCR "
@@ -210,6 +217,10 @@ EN = {
     "Maximal": "Best",
     "Formeln erkennen": "Recognize formulas",
     "Handschrift mit Grafikkarte": "Handwriting (graphics card)",
+    "Handschrift erkennen": "Recognize handwriting",
+    "Probe: Prozessor oder Grafikeinheit …": "Testing: processor or graphics unit …",
+    "Die Probe ist gescheitert. Meist fehlt Arbeitsspeicher (nötig sind 4 GB frei): andere Programme schließen und noch einmal versuchen.":
+        "The test failed. Usually there is not enough memory (4 GB must be free): close other programs and try again.",
     "Frakturschrift": "Blackletter (Fraktur)",
     "Immer": "Always",
     "Aus": "Off",
@@ -305,6 +316,7 @@ EN = {
     "Lesungen abgleichen": "comparing the readings",
     "Formeln lesen": "reading formulas",
     "Handschrift suchen": "looking for handwriting",
+    "wartet auf das Handschrift-Modell": "waiting for the handwriting model",
     "Handschrift-Modell startet": "starting the handwriting model",
     "Handschrift lesen": "reading handwriting",
     "Fraktur lesen": "reading blackletter",
@@ -372,6 +384,10 @@ EN = {
     "Hinweis: Die Formelerkennung auf der Grafikkarte ist gescheitert ({fehler}), jetzt liest der Prozessor die Formeln.":
         "Note: Formula recognition failed on the graphics card ({fehler}), the processor now reads the formulas.",
     "Hinweis: Qwen startet nicht ({fehler}).": "Note: Qwen does not start ({fehler}).",
+    "Hinweis: Die Grafikeinheit ist ausgefallen, Handschrift liest jetzt der Prozessor.": "Note: The graphics unit failed; the processor now reads the handwriting.",
+    "Hinweis: Zu wenig freier Arbeitsspeicher für die Handschrift (frei: {frei} GB, nötig etwa {gb} GB). Gelesen wird ohne GLM-OCR; "
+    "andere Programme zu schließen hilft.":
+        "Note: Not enough free memory for handwriting (free: {frei} GB, needed: about {gb} GB). Reading without GLM-OCR; closing other programs helps.",
     "Hinweis: Das Handschrift-Modell startet nicht ({fehler}). Handschrift liest das Programm ohne es.":
         "Note: The handwriting model does not start ({fehler}). Handwriting is read without it.",
     "Hinweis: Das Handschrift-Modell ist gescheitert ({fehler}), alle weiteren Seiten werden ohne es gelesen.":

@@ -23,6 +23,11 @@ import sys
 proto = os.fdopen(os.dup(1), "w", encoding="utf-8")    # eigener Kanal für Antworten
 os.dup2(2, 1)                                           # alles andere (Fortschritt, Warnungen) -> stderr
 sys.stdout = sys.stderr
+# PaddlePaddle findet seine Modelle nicht, wenn im Pfad Umlaute stehen (C:\Users\Jürgen\…) – wohl aber ab dem Arbeitsordner
+modelle = os.environ.get("PADDLE_PDX_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".paddlex")
+if not modelle.isascii() and os.path.isdir(modelle):
+    os.chdir(modelle)
+    os.environ["PADDLE_PDX_CACHE_HOME"] = "."
 
 
 DET_BOX_THRESH = 0.5        # Mindestwert einer erkannten Textzeile (PaddleOCR: 0,6)

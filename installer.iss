@@ -49,6 +49,8 @@ en.Formeln=Recognize formulas (downloads {#FormelnMB} MB)
 de.Formeln=Formeln erkennen (lädt {#FormelnMB} MB)
 en.Handschrift=Handwriting on the NVIDIA graphics card (10 GB, downloaded by the program after setup)
 de.Handschrift=Handschrift mit der NVIDIA-Grafikkarte (10 GB, lädt das Programm nach der Installation)
+en.HandschriftCpu=Handwriting (1.6 GB, downloaded by the program after setup)
+de.HandschriftCpu=Handschrift (1,6 GB, lädt das Programm nach der Installation)
 en.PfadZuLang=This folder path is too long. Please choose a shorter one.
 de.PfadZuLang=Dieser Ordnerpfad ist zu lang. Bitte einen kürzeren wählen.
 en.AuchEinstellungen=Also delete your settings and your own word list?
@@ -62,6 +64,7 @@ Name: "programm"; Description: "{cm:Programm}"; Types: auswahl; Flags: fixed
 Name: "folien"; Description: "{cm:Folien}"; Types: auswahl; Flags: checkablealone
 Name: "folien\formeln"; Description: "{cm:Formeln}"; Types: auswahl; Flags: dontinheritcheck
 Name: "folien\handschrift"; Description: "{cm:Handschrift}"; Check: HatNvidia; Flags: dontinheritcheck
+Name: "folien\handschriftcpu"; Description: "{cm:HandschriftCpu}"; Check: not HatNvidia; Flags: dontinheritcheck
 
 [Tasks]
 Name: "desktop"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -95,6 +98,8 @@ Filename: "{app}\{#Name}.exe"; Parameters: "--aktualisiert"; Check: NeuStarten; 
 Type: filesandordirs; Name: "{app}\paddle"
 Type: filesandordirs; Name: "{app}\paddle_gpu"
 Type: filesandordirs; Name: "{app}\paddle_gpu.neu"
+Type: filesandordirs; Name: "{app}\handschrift"
+Type: filesandordirs; Name: "{app}\handschrift.neu"
 Type: filesandordirs; Name: "{app}\laden"
 Type: filesandordirs; Name: "{app}\entfernt"
 Type: files; Name: "{app}\erststart.json"
@@ -122,9 +127,28 @@ begin
   Result := ExpandConstant('{param:NEUSTART|0}') = '1';
 end;
 
+function RegGetValue(Wurzel: Int64; Schluessel, Name: String; Arten: Integer; var Art: Integer; var Wert: Int64; var Laenge: Integer): Integer;
+  external 'RegGetValueW@advapi32.dll stdcall';
+
+{ Eine NVIDIA-Grafikkarte, auf der Qwen Platz hat (9 GB)? Wie nvidia_da in folienmodus.py }
 function HatNvidia: Boolean;
+var
+  I, Art, Laenge: Integer;
+  Karte, Hersteller: String;
+  Speicher: Int64;
 begin
   Result := FileExists(ExpandConstant('{sys}\nvidia-smi.exe'));
+  if Result then
+    for I := 0 to 31 do begin
+      Karte := Format('SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\%.4d', [I]);
+      Laenge := 8;
+      if RegQueryStringValue(HKLM, Karte, 'ProviderName', Hersteller) and (Hersteller = 'NVIDIA') and
+         (RegGetValue(-2147483646, Karte, 'HardwareInformation.qwMemorySize', $40, Art, Speicher, Laenge) = 0) then begin
+        Result := Speicher div 1073741824 >= 9;
+        if Result then
+          Exit;
+      end;
+    end;
 end;
 
 function Fehlt(Pfad: String): Boolean;
@@ -166,7 +190,8 @@ begin
   Folien := FileExists(Ordner + 'paddle\python.exe');
   WizardSelectComponents(Wahl('folien', Folien) + ',' +
     Wahl('folien\formeln', Folien and DirExists(Ordner + 'paddle\modelle\official_models\PP-FormulaNet_plus-L')) + ',' +
-    Wahl('folien\handschrift', Folien and DirExists(Ordner + 'paddle_gpu\qwen')));
+    Wahl('folien\handschrift', Folien and DirExists(Ordner + 'paddle_gpu\qwen')) + ',' +
+    Wahl('folien\handschriftcpu', Folien and DirExists(Ordner + 'handschrift')));
 end;
 
 { Übersicht vor dem Installieren: ohne den Setup-Typ, es gibt nur einen }
@@ -191,6 +216,8 @@ begin
     Sprache := '"sprache": "' + ActiveLanguage + '"';
   if WizardIsComponentSelected('folien\handschrift') and Fehlt('paddle_gpu\qwen') then
     Nachladen := '"nachladen": ["vl"]';
+  if WizardIsComponentSelected('folien\handschriftcpu') and Fehlt('handschrift') then
+    Nachladen := '"nachladen": ["hs"]';
   if (Sprache <> '') and (Nachladen <> '') then
     Sprache := Sprache + ', ';
   if Sprache + Nachladen <> '' then
