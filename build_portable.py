@@ -2,8 +2,8 @@
 
 Usage:  python build_portable.py [--download-parts | --test-tools-only] [ZIP target]
 Needed on the build machine: Python 3.12 with the packages from build_requirements.txt (pinned versions with checksums), an installed
-Tesseract (C:\\Program Files\\Tesseract-OCR), Inno Setup 7 for the installer (ISCC.exe on the search path, in C:\\Program Files or named by
-the environment variable ISCC). The target machine needs none of this.
+Tesseract (C:\\Program Files\\Tesseract-OCR), Inno Setup 7 for the installer (ISCC.exe named by the environment variable ISCC, in
+C:\\Program Files or on the search path). The target machine needs none of this.
 
 PaddleOCR (accuracy "Best") goes into its own folder "paddle" next to the .exe, not into it: a portable Python with the packages of the
 build machine's environment "paddle" (set up with paddle_einrichten.cmd), the recognition models from its PaddleX cache
@@ -357,8 +357,8 @@ def download_parts(app, work):
 
 def installer(app, zip_target, parts, longest):
     """PDF-OCR_Setup.exe next to zip_target: the program without the folder "paddle"; parts: the two parts to download (teile.json)"""
-    candidates = [os.environ.get("ISCC"), shutil.which("ISCC"), *(Path(os.environ[p]) / "Inno Setup 7" / "ISCC.exe" for p in
-                                                                  ("ProgramFiles", "ProgramFiles(x86)") if p in os.environ)]
+    candidates = [os.environ.get("ISCC"), *(Path(os.environ[p]) / "Inno Setup 7" / "ISCC.exe" for p in ("ProgramFiles", "ProgramFiles(x86)") if p in os.environ),
+                  shutil.which("ISCC")]                # (last: on GitHub's machines this is Inno Setup 6)
     iscc = next((k for k in candidates if k and Path(k).is_file()), None)
     if not iscc:
         sys.exit("Inno Setup 7 is missing (ISCC.exe, see above): the ZIP is finished, the installer has not been built")
