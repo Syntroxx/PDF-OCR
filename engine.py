@@ -25,6 +25,7 @@ import html
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1549,7 +1550,7 @@ class PageImage:
     nur_formeln: bool = False     # ... nur deswegen mit PaddleOCR (Handschrift als Vektorzeichnung neben echtem Text)
     vl: bool = False              # Folienmodus: PaddleOCR-VL liest mit (Grafikkarte; Handschrift, siehe _vl_einsetzen)
     leicht: object = None         # Folienmodus: meldet, dass die Hauptlesung fertig ist (ihr Speicher ist frei)
-    einig: tuple = (0, 0)         # Buchstabenwörter von PaddleOCR auf der Seite, davon von Tesseract genauso gelesen (_einigkeit)
+    einig: tuple = (0, 0, (), ())  # Buchstabenwörter von PaddleOCR auf der Seite, davon von Tesseract genauso gelesen, alle einzeln (_einigkeit)
 
 
 # Verkürzte Lesung: Querformat-Seiten, die PaddleOCR mitliest, brauchen nur die 400-dpi-Hauptlesung und keine
@@ -2510,12 +2511,19 @@ VL_GUELTIG_BLEIBT = 0.8       # ... und dabei mindestens so viele gültige Wört
 VL_SEITENREGEL = True         # auf Seiten mit Handschrift (_vl_lesen) genügt für die übrigen Textblöcke _vl_genuegt
 VL_SEITE_MIN, VL_SEITE_ANTEIL = 3, 0.10   # Seite aus vielen kurzen Blöcken: so viel weniger Unsinn insgesamt (Wörter, Anteil), ...
 VL_SEITE_BEHOBEN = 0.5        # ... und mindestens so viel vom Unsinn ihrer Textblöcke behoben (_vl_seite_ganz)
+VL_GEDRUCKT, VL_GEDRUCKT_MIN = 0.6, 3    # ein Block ist gedruckt, wenn Tesseract mindestens diesen Anteil der Wörter von PaddleOCR genauso liest (ab so vielen)
+VL_LAUTER_GEDRUCKT = (8, 0.9)            # ... und auf einer Seite mit Handschrift erst ab so vielen Wörtern und diesem Anteil
+TABELLE_EINIG, TABELLE_MIN = 0.6, 4        # in einer Tabelle steht Handschrift, wenn Tesseract weniger als diesen Anteil der Wörter und Zahlen von PaddleOCR genauso liest
+                                         # (wie VL_GEDRUCKT; mit 0,8 lasen die Modelle auch schlecht gescannte gedruckte Tabellen und verloren Wörter) und mindestens so viele anders ...
+TABELLE_FEST = 0.5                       # ... ab diesem Anteil (ein Formular mit gedruckter Beschriftung) bleibt stehen, was beide gleich lesen
+TABELLE_GLEICH = 0.85                    # liest das Modell so viel wie das Programm, bleibt es bei dessen Lesung (sie weiß genauer, wo was steht)
 VL_EINIG, VL_EINIG_MIN = 0.42, 8  # Handschrift ist auch eine Seite, auf der Tesseract weniger als diesen Anteil der Wörter von PaddleOCR
                               # (mindestens so viele) genauso liest. Das merkt auch Fehler, die gültige Wörter ergeben ("hoben" statt
                               # "haben"). Entwicklungsseiten 2026-12-23: reine Handschrift 0,05 bis 0,39, Druck 0,44 bis 1 (Mitte 0,95).
                               # Mit 0,6 verlor der Regressionssatz 9 von 2935 Treffern; je Block statt je Seite verlor Druck 10 Wörter
 VL_FORMEL = frozenset({"display_formula", "inline_formula"})   # Formelblöcke von PaddleOCR-VL (s. _vl_einsetzen)
 VL_WIEDER = re.compile(r"(.{2,40}?)\1{3,}", re.S)   # das Modell lief im Kreis (auf einer Bildschirmseite 2000 Wörter)
+VL_WIEDER_TABELLE = re.compile(r"(.{2,80}?)\1{7,}", re.S)   # (in Tabellen wiederholen sich Zahlen und leere Zellen auch sonst)
 # Formelschreibweise (wie test/pruefstand.formelzeichen): griechische Buchstaben, Hoch-/Tiefzeichen, Wurzel, Summe, Akzent,
 # Mal-, Vergleichs- und Pfeilzeichen – solche Wörter sind kein Unsinn, nur kein Wörterbuchwort
 _VL_FORMELZEICHEN = re.compile("[Ͱ-Ͽἀ-῿²³¹⁰-₟ᴬ-ᵪᶛ-ᶿ"
@@ -2566,16 +2574,18 @@ def _vl_lesen(dienst, rgb, rahmen, px_per_pt, img_rot, pimg, report, words):
         return pymupdf.Rect((box[0] + ox) / px_per_pt, (box[1] + oy) / px_per_pt,
                             (box[2] + ox) / px_per_pt, (box[3] + oy) / px_per_pt)
 
-    def lies(boxen, weiter=False):
-        roh = dienst.vl_lesen(nummer, boxen, weiter=weiter,
+    def lies(boxen, weiter=False, tabelle=False):
+        roh = dienst.vl_lesen(nummer, boxen, weiter=weiter, tabelle=tabelle,
                               beginnt=lambda: report("v", 0.0, T("Handschrift lesen"), uhr=True, ort=ort))
         out = []
         for art, box, t in roh or []:
-            if art in VL_OHNE or VL_WIEDER.search("".join(t.split())):
+            if art in VL_OHNE and not tabelle or not tabelle and VL_WIEDER.search("".join(t.split())):
                 continue
-            zeilen = folienmodus.vl_zeilen(t)
+            zeilen = folienmodus.vl_tabelle(t) if tabelle else folienmodus.vl_zeilen(t)
+            if tabelle and VL_WIEDER_TABELLE.search("".join("".join(z.split()) for z in zeilen)):
+                continue
             if zeilen:
-                out.append((zeilen, rechteck(box), art))
+                out.append((zeilen, rechteck(box), "table" if tabelle else art))
         return out
 
     def paar(zeilen, r):                               # (Wörter des Programms, Wörter des Modells) in einem Block
@@ -2583,22 +2593,41 @@ def _vl_lesen(dienst, rgb, rahmen, px_per_pt, img_rot, pimg, report, words):
     alt = [(art, box, _vl_alt(words, rechteck(box), hin)) for art, box in layout if art not in VL_OHNE]
     # 1. Sind sich Tesseract und PaddleOCR fast nie einig (VL_EINIG), ist es Handschrift: alle Blöcke lesen. Sonst die Blöcke, die für
     #    sich ersetzen könnten (auch ein Formelblock kann das, s. _vl_einsetzen); ersetzt einer, ist es eine Seite mit Handschrift
-    n, einig = pimg.einig
+    #    Einen Block, in dem sie sich einig sind (VL_GEDRUCKT), liest GLM-OCR nicht: Er ist gedruckt, und sein "Unsinn" sind Namen und Fachwörter. Qwen auf der
+    #    Grafikkarte prüft auch solche Blöcke: Das kostet dort kaum Zeit, und es liest Gedrucktes gut
+    n, einig, einzeln, zahlen = pimg.einig
     uneinig = n >= VL_EINIG_MIN and einig < VL_EINIG * n
-    gelesen = [box for _, box, a in alt if uneinig or _vl_kann_ersetzen(a)]
+    einzeln, zahlen = ([((b.tl + b.br) / 2, ja) for b, ja in ((hin(b), ja) for b, ja in x)] for x in (einzeln, zahlen))
+
+    def gleiche(box, paare):                           # [genauso gelesen?, …] der Wörter im Block
+        r = rechteck(box)
+        return [ja for p, ja in paare if r.contains(p)]
+
+    def gedruckt(box, ab=VL_GEDRUCKT_MIN, anteil=VL_GEDRUCKT):
+        # hat PaddleOCR die Seite nicht gelesen (folienmodus.lohnt), zählt, welche Wörter das Programm sicher gelesen hat
+        g = gleiche(box, einzeln) if n else [w.conf >= 80 and w.support > 1 for w, _ in _vl_im_block(words, rechteck(box), hin) if any(c.isalnum() for c in w.text)]
+        return ort == "cpu" and not uneinig and len(g) >= ab and sum(g) >= anteil * len(g)
+    gelesen = [box for _, box, a in alt if uneinig or _vl_kann_ersetzen(a) and not gedruckt(box)]
     out = lies(gelesen, weiter=True) if gelesen else []
     handschrift = uneinig or any(_vl_ersetzt(*paar(z, r)) for z, r, _ in out)
     # 2. sonst: Ist der Unsinn über viele kurze Blöcke verteilt (Überschriften, Stichpunkte), die Seite als Ganzes beurteilen
     if VL_SEITENREGEL and not handschrift:
-        unsinnig = [(box, a) for art, box, a in alt if art not in VL_FORMEL and _vl_unsinn(_vl_zusammen(a))]
+        unsinnig = [(box, a) for art, box, a in alt if art not in VL_FORMEL and _vl_unsinn(_vl_zusammen(a)) and not gedruckt(box)]
         noetig = max(VL_SEITE_MIN, VL_SEITE_ANTEIL * sum(1 for _, _, a in alt for t in _vl_zusammen(a) if _vl_wortartig(t)))
         if sum(_vl_unsinn(_vl_zusammen(a)) for _, a in unsinnig) >= noetig:
             rest = [box for box, _ in unsinnig if box not in gelesen]
             out += lies(rest, weiter=True) if rest else []
             gelesen += rest
             handschrift = _vl_seite_ganz([paar(z, r) for z, r, art in out if art not in VL_FORMEL], noetig)
-    # 3. auf Seiten mit Handschrift zählen auch die übrigen Textblöcke (_vl_genuegt) und alle Formelblöcke
-    out += lies([box for art, box, _ in alt if handschrift and box not in gelesen and (VL_SEITENREGEL or art in VL_FORMEL)])
+    # 3. Tabellen, in denen Tesseract und PaddleOCR sich oft uneins sind, sind von Hand ausgefüllt. Sind sie sich in der Hälfte einig, ist es ein Formular mit
+    #    gedruckter Beschriftung: Dann bleibt stehen, was beide gleich lesen (seine Mitten gehen mit), nur den Rest liest das Modell (_vl_einsetzen)
+    tabellen = [box for art, box in layout if art == "table" and len(g := gleiche(box, zahlen)) - sum(g) >= TABELLE_MIN and sum(g) < TABELLE_EINIG * len(g)]
+    for z, r, art in lies(tabellen, True, True) if tabellen else []:
+        g = [(p, ja) for p, ja in zahlen if r.contains(p)]
+        fest = [p for p, ja in g if ja]
+        out.append((z, r, art, fest if len(fest) >= TABELLE_FEST * len(g) else []))
+    # 4. auf Seiten mit Handschrift zählen auch die übrigen Textblöcke (_vl_genuegt) und alle Formelblöcke – außer lauter Gedrucktem
+    out += lies([box for art, box, _ in alt if handschrift and box not in gelesen and (VL_SEITENREGEL or art in VL_FORMEL) and not gedruckt(box, *VL_LAUTER_GEDRUCKT)])
     ZEITEN.seit("vl", t0)
     return (out, (img_rot, w0, h0), handschrift) if out else []
 
@@ -2730,8 +2759,10 @@ def _vl_einsetzen(words, weights, vl):
 
     def im_block(ws, rect):
         return _vl_im_block(ws, rect, hin)
-    plan = []                                          # erst für alle Blöcke entscheiden, dann einsetzen
+    plan, tabellen = [], [(i, z, r, a[1]) for i, (z, r, *a) in enumerate(bloecke) if a[:1] == ["table"]]     # erst für alle Blöcke entscheiden, dann einsetzen
     for i, (zeilen, rect, *art) in enumerate(bloecke):
+        if art[:1] == ["table"]:
+            continue
         alt = _vl_alt(words, rect, hin)                # (wie in _vl_lesen bei der Wahl der Blöcke)
         neu = [t for z in zeilen for t in z.split()]
         plan.append((i, zeilen, rect, art[0] if art else "", alt, neu, _vl_ersetzt(alt, neu)))
@@ -2765,25 +2796,147 @@ def _vl_einsetzen(words, weights, vl):
                 b = zurueck((b.x0, b.y0, b.x1, b.y1))
                 out.append(Word(text, 90.0, b[0], b[1], b[2], b[3], rot, VL_VAR, ("V", i, j), None,
                                 order + (j, k) if order is not None else None, 1))
+    for i, zeilen, rect, einig in tabellen:
+        drin = im_block(out, rect)
+        fest = {id(w) for w, b in drin if any(b.contains(p) for p in einig)}
+        lagen = _tabelle_lagen(zeilen, drin, rect)     # je Wort (Box, altes Wort an dieser Stelle oder None)
+        neu = [(j, k, t, b) for j, (z, l) in enumerate(zip(zeilen, lagen)) for k, (t, (b, w)) in enumerate(zip(z.split(), l)) if id(w) not in fest]
+        if fest:                                       # was stehen bleibt, nicht noch einmal schreiben, auch wenn das Zuordnen danebenging
+            getroffen = {id(w) for l in lagen for _, w in l}
+            uebrig = collections.Counter(_tabelle_kern(w.text) for w, _ in drin if id(w) in fest - getroffen)
+            neu = [x for x in neu if not uebrig[_tabelle_kern(x[2])] or uebrig.subtract([_tabelle_kern(x[2])])]
+        if not _tabelle_ersetzt([w.text for w, _ in drin if id(w) not in fest], [t for _, _, t, _ in neu], bool(fest)):
+            continue
+        weg = {id(w) for w, _ in drin} - fest
+        order = min((w.order for w, _ in drin if w.order is not None), default=None)
+        out = [w for w in out if id(w) not in weg]
+        for j, k, text, b in neu:
+            b = zurueck((b.x0, b.y0, b.x1, b.y1))
+            out.append(Word(text, 90.0, b[0], b[1], b[2], b[3], rot, VL_VAR, ("V", i, j), None, order + (j, k) if order is not None else None, 1))
     return out, weights
 
 
+def _tabelle_kern(t):
+    return t.lower().strip(".,;:()[]{}|")
+
+
+def _tabelle_ersetzt(alt, neu, formular=False):
+    """Ersetzt die Lesung des Modells (neu) die Wörter einer Tabelle, in denen Tesseract und PaddleOCR sich uneins sind (alt)? Nein, wenn es dort fast dasselbe
+    liest (sie waren gedruckt oder deutlich geschrieben), viel weniger (etwas übersprungen) oder mehr Unsinn. In einem Formular auch nicht, wenn es viel mehr
+    liest: Dann ist das Zuordnen zu den Wörtern gescheitert, die stehen bleiben."""
+    def kerne(ws):
+        return collections.Counter(_tabelle_kern(w) for w in ws if any(c.isalnum() for c in w))         # (0,6 ist nicht 0.6)
+    a, n = kerne(alt), kerne(neu)
+    gleich = sum((a & n).values())
+    return (gleich < TABELLE_GLEICH * sum(a.values()) and sum(n.values()) >= 0.6 * sum(a.values()) and not (formular and sum(n.values()) > 1.5 * sum(a.values()) + 2)
+            and _vl_unsinn(_vl_zusammen(neu)) <= _vl_unsinn(_vl_zusammen(alt)))
+
+
+def _tabelle_lagen(zeilen, drin, rect):
+    """Wo die Wörter einer Tabelle stehen: Das Modell sagt es nicht, die alte Lesung schon, denn auch falsch gelesene Wörter stehen an der richtigen Stelle.
+    Mal schreibt das Modell je Tabellenzeile eine Zeile, mal je Zelle. Je Zeile: erst die Zeilen der Reihe nach einander zuordnen (die ähnlichsten
+    zueinander), dann Wort für Wort (_tabelle_worte); eine Zeile ohne Gegenstück liegt zwischen ihren Nachbarn. Je Zelle: alle Wörter fortlaufend.
+    drin: [(altes Wort, Box)] -> je Zeile [(Rect, altes Wort an dieser Stelle oder None) je Wort]"""
+    alte = [[(_lagezeichen(w.text), b, z, w) for w, b in sorted(ws, key=lambda x: x[1].x0)] for z, (_, ws) in enumerate(_vl_alte_zeilen(drin))]
+    neue = [[(t, j) for t in z.split()] for j, z in enumerate(zeilen)]
+    if len(neue) > 1.5 * len(alte):
+        lage = iter(_tabelle_worte([w for z in neue for w in z], [w for z in alte for w in z], rect, True))
+        return [[next(lage) for _ in z] for z in neue]
+    gut = [[difflib.SequenceMatcher(None, _lagezeichen(x), "".join(t[0] for t in y), autojunk=False).ratio() + 0.05 for y in alte] for x in zeilen]
+    paar = dict(_beste_folge(gut))
+    out = [_tabelle_worte(z, alte[paar[j]], pymupdf.Rect(rect.x0, alte[paar[j]][0][1].y0, rect.x1, alte[paar[j]][0][1].y1), False) if j in paar else None for j, z in enumerate(neue)]
+    for j, z in enumerate(neue):
+        if out[j] is None:
+            vor, nach = next((k for k in range(j - 1, -1, -1) if out[k]), None), next((k for k in range(j + 1, len(neue)) if k in paar), None)
+            y0 = max(b.y1 for b, _ in out[vor]) if vor is not None else rect.y0
+            y1 = min(b.y0 for b, _ in out[nach]) if nach is not None else rect.y1
+            h = max(2.0, (y1 - y0) / ((nach if nach is not None else len(neue)) - j))
+            wie = min(((abs(k - j), k) for k in paar if len(out[k]) == len(z)), default=None)          # Spalten wie in der nächsten Zeile mit gleich vielen Wörtern
+            spalten = [(b.x0, b.x1) for b, _ in out[wie[1]]] if wie else [(rect.x0 + k * rect.width / len(z), rect.x0 + (k + 0.9) * rect.width / len(z)) for k in range(len(z))]
+            out[j] = [(pymupdf.Rect(x0, y0, x1, y0 + 0.9 * h), None) for x0, x1 in spalten]
+    return out
+
+
+def _beste_folge(gut):
+    """[(i, j), …]: Zuordnung in fester Reihenfolge mit der größten Summe gut[i][j] (dynamische Programmierung)"""
+    n, m = len(gut), len(gut[0]) if gut else 0
+    wert = [[0.0] * (m + 1) for _ in range(n + 1)]
+    for i in range(n - 1, -1, -1):
+        for j in range(m - 1, -1, -1):
+            wert[i][j] = max(wert[i + 1][j], wert[i][j + 1], gut[i][j] + wert[i + 1][j + 1])
+    out, i, j = [], 0, 0
+    while i < n and j < m:
+        if wert[i][j] == gut[i][j] + wert[i + 1][j + 1]:
+            out.append((i, j))
+            i, j = i + 1, j + 1
+        elif wert[i][j] == wert[i + 1][j]:
+            i += 1
+        else:
+            j += 1
+    return out
+
+
+def _tabelle_worte(neue, alte, rect, je_zelle):
+    """Wörter des Modells [(Wort, Zeile)] in Lesereihenfolge auf die alten [(Zeichen, Box, Zeile, Wort)] verteilt: die ähnlichsten zueinander, sonst der Reihe
+    nach; Wörter ohne Gegenstück liegen in der Lücke zwischen ihren Nachbarn. je_zelle: Ein Zeilenumbruch des Modells sagt nichts.
+    -> [(Rect, altes Wort oder None) je Wort]"""
+    n, m = len(neue), len(alte)
+    gut = [[max(0.05, difflib.SequenceMatcher(None, k, a[0], autojunk=False).ratio() - 0.2) for a in alte] for k in (_lagezeichen(t) for t, _ in neue)]
+    lage = [None] * n                                  # je Wort (Box, alte Zeile, altes Wort)
+    for i, j in _beste_folge(gut):
+        lage[i] = alte[j][1:]
+    breite = sorted(b.width / max(1, len(t)) for t, b, *_ in alte)[m // 2] if alte else rect.width / 60
+    i = 0
+    while i < n:
+        if lage[i] is not None:
+            i += 1
+            continue
+        j = i
+        while j < n and lage[j] is None:
+            j += 1
+        vor, nach = lage[i - 1] if i else None, lage[j] if j < n else None
+        worte = [t for t, _ in neue[i:j]]
+        noetig = sum(len(t) + 1 for t in worte) * breite
+        if vor and nach and vor[1] == nach[1]:         # dieselbe Zeile: dazwischen
+            stelle = [(vor[0].x1, nach[0].x0, vor[0], len(worte))]
+        elif vor and (je_zelle or neue[i][1] == neue[i - 1][1] and neue[j - 1][1] == neue[i][1]) and (rect.x1 - vor[0].x1 > 0.4 * noetig or not nach):
+            stelle = [(vor[0].x1, rect.x1, vor[0], len(worte))]
+        elif nach and (je_zelle or neue[i][1] == neue[j][1]):
+            stelle = [(rect.x0, nach[0].x0, nach[0], len(worte))]
+        else:                                          # eigene Zeilen zwischen den Nachbarn
+            nr = sorted({z for _, z in neue[i:j]})
+            y0, y1 = vor[0].y1 if vor else rect.y0, nach[0].y0 if nach else rect.y1
+            h = max(2.0, (y1 - y0) / len(nr))
+            stelle = [(rect.x0, rect.x1, pymupdf.Rect(rect.x0, y0 + k * h, rect.x1, y0 + (k + 0.9) * h), sum(z == x for _, z in neue[i:j])) for k, x in enumerate(nr)]
+        k = i
+        for x0, x1, hoehe, anzahl in stelle:
+            zeichen = [len(t) + 1 for t, _ in neue[k:k + anzahl]]
+            x1 = max(x0 + 1, min(x1, x0 + 1.5 * sum(zeichen) * breite) if len(stelle) == 1 else x1)
+            for c in zeichen:
+                w = (x1 - x0) * c / sum(zeichen)
+                lage[k] = (pymupdf.Rect(x0, hoehe.y0, x0 + 0.95 * w, hoehe.y1), None, None)
+                x0, k = x0 + w, k + 1
+        i = j
+    return [(b, w) for b, _, w in lage]
+
+
 def _einigkeit(paddle, tess):
-    """(Buchstabenwörter von PaddleOCR ab drei Buchstaben, davon von Tesseract an derselben Stelle genauso gelesen); Groß- und
-    Kleinschreibung und Satzzeichen zählen nicht"""
-    def kern(t):
-        return "".join(c for c in t.lower().replace("ſ", "s") if c.isalpha())
-    zeilen, n, einig = collections.defaultdict(list), 0, 0
-    for w in tess:
-        if k := kern(w.text):
-            y = (w.rect.y0 + w.rect.y1) / 2
-            zeilen[int(y // 20)].append((k, (w.rect.x0 + w.rect.x1) / 2, y))
-    for w in paddle:
-        k, r = kern(w.text), w.rect
-        if len(k) >= 3:
-            z, n = int((r.y0 + r.y1) / 2 // 20), n + 1
-            einig += any(k == a and r.x0 - 3 <= x <= r.x1 + 3 and r.y0 - 3 <= y <= r.y1 + 3 for i in (z - 1, z, z + 1) for a, x, y in zeilen[i])
-    return n, einig
+    """(Buchstabenwörter von PaddleOCR ab drei Buchstaben, davon von Tesseract an derselben Stelle genauso gelesen, [(Box, genauso?), …], dasselbe für alle
+    Wörter und Zahlen); Groß- und Kleinschreibung und Satzzeichen zählen nicht"""
+    def vergleiche(kern, ab):
+        zeilen, einzeln = collections.defaultdict(list), []
+        for w in tess:
+            if k := kern(w.text):
+                y = (w.rect.y0 + w.rect.y1) / 2
+                zeilen[int(y // 20)].append((k, (w.rect.x0 + w.rect.x1) / 2, y))
+        for w in paddle:
+            k, r = kern(w.text), w.rect
+            if len(k) >= ab:
+                z = int((r.y0 + r.y1) / 2 // 20)
+                einzeln.append((r, any(k == a and r.x0 - 3 <= x <= r.x1 + 3 and r.y0 - 3 <= y <= r.y1 + 3 for i in (z - 1, z, z + 1) for a, x, y in zeilen[i])))
+        return einzeln
+    einzeln = vergleiche(lambda t: "".join(c for c in t.lower().replace("ſ", "s") if c.isalpha()), 3)
+    return len(einzeln), sum(g for _, g in einzeln), einzeln, vergleiche(lambda t: "".join(c for c in t.lower() if c.isalnum()), 1)
 
 
 def _fraktur_ohne_paddle(bereiche, paddle, words):
@@ -3667,8 +3820,8 @@ def strip_old_ocr(src, dst, log):
         return False
 
 
-def _available_memory():
-    """Freier Arbeitsspeicher in Byte (Windows), sonst eine vorsichtige Annahme."""
+def _memory():
+    """(Arbeitsspeicher, davon frei, was Windows samt Auslagerungsdatei noch zusagen kann) in Byte, sonst eine vorsichtige Annahme."""
     if sys.platform == "win32":
         import ctypes
 
@@ -3681,8 +3834,45 @@ def _available_memory():
         st = MemoryStatus()
         st.dwLength = ctypes.sizeof(st)
         if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
-            return st.ullAvailPhys
-    return 4 * 2 ** 30
+            return st.ullTotalPhys, st.ullAvailPhys, st.ullAvailPageFile
+    return 8 * 2 ** 30, 4 * 2 ** 30, 8 * 2 ** 30
+
+
+def _available_memory():
+    """Freier Arbeitsspeicher in Byte"""
+    return _memory()[1]
+
+
+def _frei_noetig(bedarf, gesamt):
+    """So viel Arbeitsspeicher (Byte) muss frei sein, damit die Lesedienste bedarf bekommen: Dazu kommt ein Drittel dessen, was andere Programme belegen – so
+    viel lagert Windows ohne spürbare Pause aus. Gemessen 2026-12-25 mit einem Rechner von 15 GB (der Rest gesperrt), Handschrift auf dem Prozessor: vier
+    Seiten in 143, 145 und 144 s bei 4,1, 3,5 und 2,6 GB frei, sonst 144 s. Bis dahin las das Programm auf solchen Laptops meist ohne PaddleOCR."""
+    return max(1.5 * 2 ** 30, (3 * bedarf - gesamt) / 2)
+
+
+def _auslagerung_waechst(fehlt):
+    """Verwaltet Windows die Größe der Auslagerungsdatei selbst (Voreinstellung), und ist auf ihrem Laufwerk Platz für fehlt Byte mehr? In der Registry steht
+    dann "?:\\pagefile.sys" oder "D:\\pagefile.sys 0 0", bei fester Größe etwa "C:\\pagefile.sys 1024 4096"."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management") as k:
+            dateien = [d.split() for d in winreg.QueryValueEx(k, "PagingFiles")[0] if d.strip()]
+        selbst = [os.environ.get("SystemDrive", "C:") if d[0][0] == "?" else d[0][:2] for d in dateien if d[1:] in ([], ["0", "0"])]
+        return any(shutil.disk_usage(laufwerk + "\\").free > fehlt + 2 ** 30 for laufwerk in selbst)
+    except Exception:
+        return False
+
+
+def _speicher_fehlt(bedarf, gesamt, frei, zusagbar):
+    """None, wenn der Arbeitsspeicher für Lesedienste reicht, die bedarf Byte brauchen, sonst (frei, nötig) für den Hinweis. Ist weniger frei, muss Windows
+    den Rest auch zusagen können. Verwaltet es die Auslagerungsdatei selbst, wächst sie dafür mit (gemessen mit 15 GB, davon 2,6 frei: vier Seiten in 216 s,
+    als nur noch 1 GB zusagbar war, sonst in 211 s)."""
+    noetig = _frei_noetig(bedarf, gesamt)
+    if frei >= bedarf:
+        return None
+    if frei < noetig:
+        return frei, noetig
+    return None if zusagbar >= bedarf or _auslagerung_waechst(bedarf - zusagbar) else (min(frei, zusagbar), bedarf)
 
 
 PAGE_BYTES_PER_PIXEL = 30     # Speicherspitze je Bildpunkt des größten Arbeitsbildes (Farbbild, Graustufen,
@@ -4215,14 +4405,17 @@ def process_pdf(src, dst, log=print, progress=None, cancel=None, auto_rotate=Tru
                 ok, why = folienmodus.verfuegbar()
                 alt = sitzung.weiter() if sitzung is not None else None
                 # frei wie ohne laufende Dienste: Was die Dienste der Sitzung belegen, gäben sie ohne Sitzung jetzt frei
-                free = _available_memory() + (alt.belegt() if alt is not None else 0)
-                if ok and free < folienmodus.PADDLE_RESERVE:
+                gesamt, free, zusagbar = _memory()
+                belegt = alt.belegt() if alt is not None else 0
+                free, zusagbar = free + belegt, zusagbar + belegt
+                fehlt = _speicher_fehlt(folienmodus.PADDLE_RESERVE, gesamt, free, zusagbar) if ok else None
+                if fehlt:
                     # PaddleOCR braucht für eine Seite bis zu PADDLE_RESERVE – darunter verdrängte es das Programm
                     # selbst oder lagerte stark aus; also gar nicht erst starten
                     if alt is not None:
                         sitzung.close()
                     log("  " + T("Hinweis: Zu wenig freier Arbeitsspeicher für PaddleOCR (frei: {frei} GB, nötig etwa {gb} GB). Gelesen wird ohne PaddleOCR; "
-                                 "andere Programme zu schließen hilft.", frei=komma(free / 2 ** 30), gb=komma(folienmodus.PADDLE_RESERVE / 2 ** 30)) + "\n")
+                                 "andere Programme zu schließen hilft.", frei=komma(fehlt[0] / 2 ** 30), gb=komma(fehlt[1] / 2 ** 30)) + "\n")
                 elif ok:
                     if alt is not None:
                         dienst = alt
@@ -4233,15 +4426,11 @@ def process_pdf(src, dst, log=print, progress=None, cancel=None, auto_rotate=Tru
                             sitzung.dienst = dienst
                     dienst.mit_formeln = formeln
                     dienst.mit_handschrift = _vl_an(dienst, vl) and not folienmodus.vl_verfuegbar()
-                    if dienst.mit_handschrift and free < folienmodus.PADDLE_RESERVE + folienmodus.HS_RESERVE:
+                    fehlt = dienst.mit_handschrift and _speicher_fehlt(folienmodus.PADDLE_RESERVE + folienmodus.HS_RESERVE, gesamt, free, zusagbar)
+                    if fehlt:
                         dienst.mit_handschrift = vl = False
                         log("  " + T("Hinweis: Zu wenig freier Arbeitsspeicher für die Handschrift (frei: {frei} GB, nötig etwa {gb} GB). Gelesen wird ohne "
-                                     "GLM-OCR; andere Programme zu schließen hilft.", frei=komma(free / 2 ** 30),
-                                     gb=komma((folienmodus.PADDLE_RESERVE + folienmodus.HS_RESERVE) / 2 ** 30)) + "\n")
-                    if free < folienmodus.PADDLE_RESERVE + 2 ** 30:
-                        log("  " + T("Hinweis: PaddleOCR braucht bis zu {gb} GB Arbeitsspeicher (frei: {frei} GB). Reicht er nicht, werden Seiten ohne "
-                                     "PaddleOCR gelesen; andere Programme zu schließen hilft.", frei=komma(free / 2 ** 30),
-                                     gb=komma(folienmodus.PADDLE_RESERVE / 2 ** 30)) + "\n")
+                                     "GLM-OCR; andere Programme zu schließen hilft.", frei=komma(fehlt[0] / 2 ** 30), gb=komma(fehlt[1] / 2 ** 30)) + "\n")
                 else:
                     log("  " + T("Hinweis: {grund} Gelesen wird ohne PaddleOCR.", grund=why) + "\n")
             cv_threads = cv2.getNumThreads()

@@ -13,7 +13,8 @@ markieren und kopieren lässt. Die Seiten sehen aus wie vorher.
 - **Deutsch und Englisch**, je Seite selbst erkannt, dazu alte Drucke in Fraktur.
 - **Leicht zu prüfen:** Das Fenster zeigt jede Seite mit den erkannten Wörtern und ihrem Text.
 - **Formeln** werden lesbarer Text wie `√(5² + 2²) = √29`.
-- **Handschrift** auf jedem PC (optional): das Bildmodell Qwen auf einer NVIDIA-Grafikkarte, sonst das kleinere GLM-OCR.
+- **Handschrift** auf jedem PC, auch in Tabellen (optional): das Bildmodell Qwen auf einer NVIDIA-Grafikkarte, sonst das kleinere
+  GLM-OCR.
 - Oberfläche auf Deutsch und Englisch.
 
 ## Installieren
@@ -40,6 +41,8 @@ mittelmäßige Scans aussieht. Jedes Wort zählt, auch Zahlen und Formeln.
 | Gedruckt, Englisch: 40 Seiten aus 28 Dokumenten | 96 % |
 | Handschrift, Deutsch: 48 Seiten aus einem offenen Datensatz, Qwen auf einer NVIDIA-Grafikkarte | 92 % |
 | Dieselben Seiten, GLM-OCR ohne eine solche Karte | 82 % |
+| Handschrift in Tabellen, Deutsch: 36 aus diesem Datensatz zusammengesetzte Seiten, Qwen | 73 % |
+| Dieselben Seiten, GLM-OCR | 63 % |
 
 Angaben für Genauigkeit „Maximal“.
 

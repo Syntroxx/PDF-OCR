@@ -7,6 +7,7 @@ Aufruf:   python hs_leser.py ORDNER FÄDEN [--probe]
 Protokoll wie vl_leser.py, eine JSON-Zeile je Anfrage und Antwort:
           {"layout": "seite.png"}                         -> {"id": n, "bloecke": [[Art, [x0, y0, x1, y1]], …]}
           {"lesen": n, "boxen": […], "weiter": true}      -> {"bloecke": [[Art, Box, Text], …]}; ohne "weiter" wird die Seite danach vergessen.
+                                                             ("tabelle": true ändert hier nichts: GLM-OCR liest Tabellen am besten wie Text)
                                                              Einmal mit "ausgewichen": true, wenn die Grafikeinheit ausfiel und der Prozessor weiterliest
 Mit --probe (teile.py): ein Probebild auf Prozessor und Grafikeinheit lesen, das Gerät wählen, {"probe": Text, "geraet": …} melden und enden
 (Rückgabe 0, bei einem Fehler {"fehler": …} und 1)."""

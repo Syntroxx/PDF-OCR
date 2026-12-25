@@ -29,7 +29,8 @@ Settings
                 accurate on tables, charts and difficult originals, about half the speed.
   Formulas      writes formulas as readable text, e.g. √(5² + 2²) = √29. About 8 seconds per formula.
   Handwriting   with "Best", pages that look like handwriting are also read by a model of their own: Qwen on an NVIDIA graphics card
-                with 10 GB or more, otherwise GLM-OCR on the built-in graphics unit or the processor (not quite as accurate).
+                with 10 GB or more, otherwise GLM-OCR on the built-in graphics unit or the processor (not quite as accurate),
+                also in tables.
                 The log under "Details" says which pages.
   Blackletter   reads old prints in Fraktur type. The program detects them by itself.
 
@@ -70,9 +71,9 @@ Without a window
 
 Requirements
 
-  Windows 10 or 11, 64-bit. 5 GB of free memory for "Best". For handwriting either an
+  Windows 10 or 11, 64-bit. 8 GB of memory for "Best". For handwriting either an
   NVIDIA graphics card, ideally with 12 GB of memory, a current driver and 16 GB of free disk space, or, without such a card, 16 GB
-  of memory with more than 6 GB of it free.
+  of memory.
 
 
 If something goes wrong

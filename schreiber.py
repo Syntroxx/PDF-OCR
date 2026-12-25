@@ -112,7 +112,7 @@ class Schreiber:
             time.sleep(0.2)
         raise RuntimeError("llama-server did not become ready")
 
-    def _block(self, bild):
+    def _block(self, bild, auftrag):
         """Ein Blockbild (BGR) -> Text; "" für eine Antwort, die kein Ende fand (das Modell lief im Kreis)"""
         ok, png = cv2.imencode(".png", bild)
         if not ok:
@@ -120,18 +120,18 @@ class Schreiber:
         flaeche = min(self.bild_max, bild.shape[0] * bild.shape[1] / self.kachel)
         frage = {"messages": [{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png.tobytes()).decode()}},
-            {"type": "text", "text": self.auftrag}]}],
+            {"type": "text", "text": auftrag}]}],
             "temperature": 0, "cache_prompt": False, "chat_template_kwargs": {"enable_thinking": False},
             "max_tokens": int(min(900, 150 + 6 * flaeche))}   # (keine von 1190 richtigen Antworten war länger)
         a = json.load(self._hole("/v1/chat/completions", json.dumps(frage).encode(), self.frist))["choices"][0]
         return (a["message"].get("content") or "") if a.get("finish_reason") == "stop" else ""
 
-    def lies(self, bilder):
+    def lies(self, bilder, auftrag=None):
         """[Blockbild (BGR)] -> [Text]. Stürzt der Server ab oder antwortet er nicht, startet er neu und liest das Bild noch einmal."""
         texte = []
         while len(texte) < len(bilder):
             try:
-                texte.append(self._block(bilder[len(texte)]))
+                texte.append(self._block(bilder[len(texte)], auftrag or self.auftrag))
             except urllib.error.HTTPError:              # der Server lebt, kann aber dieses Bild nicht lesen: Block überspringen
                 if self.notfalls is not None:
                     self._ausweichen()
@@ -148,12 +148,12 @@ class Schreiber:
                 self.warte()
         return texte
 
-    def schreibe(self, bild, bloecke):
-        """[[Art, Box], …] einer Seite (BGR) -> [[Art, Box, Text], …]: jeden Block für sich ausgeschnitten"""
+    def schreibe(self, bild, bloecke, auftrag=None):
+        """[[Art, Box], …] einer Seite (BGR) -> [[Art, Box, Text], …]: jeden Block für sich ausgeschnitten; auftrag statt des üblichen (Tabellen)"""
         h, w = bild.shape[:2]
         ganz = [(art, box, [max(0, int(box[0])), max(0, int(box[1])), min(w, int(box[2])), min(h, int(box[3]))]) for art, box in bloecke]
         ganz = [(art, box, r) for art, box, r in ganz if r[2] - r[0] >= 4 and r[3] - r[1] >= 4]
-        texte = self.lies([bild[r[1]:r[3], r[0]:r[2]] for _, _, r in ganz])
+        texte = self.lies([bild[r[1]:r[3], r[0]:r[2]] for _, _, r in ganz], auftrag)
         return [[art, box, t] for (art, box, _), t in zip(ganz, texte)]
 
     def ende(self):

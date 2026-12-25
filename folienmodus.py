@@ -43,6 +43,7 @@ import collections
 import contextlib
 import copy
 import hashlib
+import html
 import json
 import os
 import queue
@@ -1242,6 +1243,15 @@ def formel_text(latex):
                         for z in roh.split("\n")) if z]
 
 
+def vl_tabelle(text):
+    """Tabelle, wie die Handschriftmodelle sie schreiben (HTML, Markdown mit "|" oder einfach Zeile für Zeile) -> [Zeile, …], die Zellen hintereinander"""
+    if "<t" in text:
+        zeilen = [" ".join(re.findall(r"<t[dh][^>]*>(.*?)(?=</?t[dhr]|</table|$)", z, re.S)) for z in re.split(r"<tr[^>]*>", text)[1:]]
+        text = "\n".join(html.unescape(re.sub(r"<[^>]+>", " ", z)).replace("\n", " ") for z in zeilen)
+    zeilen = [z for z in text.splitlines() if not re.fullmatch(r"[\s|:\-–—=+]*", z)]
+    return [w for z in zeilen if (w := " ".join(_ohne_latex(x) for zz in vl_zeilen(z.replace("|", "  ")) for x in zz.split()))]
+
+
 def vl_zeilen(text):
     """Text eines Blocks von PaddleOCR-VL (Markdown; Formeln in LaTeX zwischen $ bzw. $$; Tabellen in HTML) -> Zeilen
     lesbaren Texts, Formeln wie bei PP-FormulaNet über formel_text."""
@@ -1808,13 +1818,14 @@ class VLDienst(PaddleDienst):
         msg = self._anfrage("layout", rgb, beginnt, startet)
         return None if msg is None else ((self.generation, msg["id"]), msg["bloecke"])
 
-    def lesen(self, nummer, boxen, beginnt=None, weiter=False):
+    def lesen(self, nummer, boxen, beginnt=None, weiter=False, tabelle=False):
         """Zweiter Schritt: nur die Blöcke mit diesen Boxen (wie von layout) lesen -> [[Art, Box, Text], …] oder None.
         Auch ohne Boxen aufrufen – dann vergisst der Dienst die Seite nur. weiter: Er merkt sie sich noch, weitere Blöcke
-        derselben Seite folgen. Ist der Prozess inzwischen neu gestartet (nach dem Fehler einer anderen Seite), kennt er das
+        derselben Seite folgen. tabelle: Die Blöcke sind Tabellen. Ist der Prozess inzwischen neu gestartet (nach dem Fehler einer anderen Seite), kennt er das
         Layout nicht mehr: None, ohne als eigener Fehler zu zählen."""
         generation, nr = nummer
-        return (self._anfrage("lesen", None, beginnt if boxen else None, None, dict(lesen=nr, boxen=boxen, weiter=weiter), generation)
+        nachricht = dict(lesen=nr, boxen=boxen, weiter=weiter, **({"tabelle": True} if tabelle else {}))
+        return (self._anfrage("lesen", None, beginnt if boxen else None, None, nachricht, generation)
                 or {}).get("bloecke")
 
     def _anfrage(self, art, rgb, beginnt, startet, nachricht=None, generation=None):
@@ -2222,11 +2233,11 @@ class Lesedienste:
         d = self._vl_dienst()
         return d.layout(rgb, beginnt=beginnt, startet=startet) if d is not None else None
 
-    def vl_lesen(self, nummer, boxen, beginnt=None, weiter=False):
+    def vl_lesen(self, nummer, boxen, beginnt=None, weiter=False, tabelle=False):
         """Wie VLDienst.lesen (zweiter Schritt, beim selben Dienst)."""
         with self.lock:
             d = self.vl_dienst
-        return d.lesen(nummer, boxen, beginnt=beginnt, weiter=weiter) if d is not None else None
+        return d.lesen(nummer, boxen, beginnt=beginnt, weiter=weiter, tabelle=tabelle) if d is not None else None
 
     def vl_vorstarten(self):
         """PaddleOCR-VL schon jetzt im Hintergrund starten (lädt sein Modell), während das Programm die ersten Seiten

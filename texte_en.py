@@ -13,6 +13,7 @@ EN = {
     "Datei auswählen, um sie anzusehen.": "Select a file to view it.",
     "Ergebnis im Explorer zeigen": "Show the result in Explorer",
     "fertig in {zeit}": "finished in {zeit}",
+    "wartet": "waiting",
     "abgebrochen": "canceled",
     "war schon durchsuchbar": "was already searchable",
     "kein Text gefunden": "no text found",
@@ -343,10 +344,6 @@ EN = {
     "Hinweis: Zu wenig freier Arbeitsspeicher für PaddleOCR (frei: {frei} GB, nötig etwa {gb} GB). Gelesen wird ohne PaddleOCR; andere "
     "Programme zu schließen hilft.":
         "Note: Not enough free memory for PaddleOCR (free: {frei} GB, needed: about {gb} GB). Reading without PaddleOCR; closing other programs helps.",
-    "Hinweis: PaddleOCR braucht bis zu {gb} GB Arbeitsspeicher (frei: {frei} GB). Reicht er nicht, werden Seiten ohne PaddleOCR gelesen; "
-    "andere Programme zu schließen hilft.":
-        "Note: PaddleOCR needs up to {gb} GB of memory (free: {frei} GB). If that is not enough, pages are read without PaddleOCR; closing other "
-        "programs helps.",
     "Hinweis: {grund} Gelesen wird ohne PaddleOCR.": "Note: {grund} Reading without PaddleOCR.",
     "ACHTUNG: Sichtbarer und unsichtbarer Text sind an {n} Stellen vermischt. Dort bleibt der alte unsichtbare Text, er kann doppelt vorkommen.":
         "WARNING: Visible and invisible text are mixed in {n} places. The old invisible text stays there and may appear twice.",

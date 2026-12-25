@@ -30,7 +30,7 @@ Einstellungen
   Formeln       schreibt Formeln lesbar in den Text, etwa √(5² + 2²) = √29. Rund 8 Sekunden je Formel.
   Handschrift   Seiten, die nach Handschrift aussehen, liest bei "Maximal" zusätzlich ein eigenes Modell: Qwen auf einer
                 NVIDIA-Grafikkarte ab 10 GB Speicher, sonst GLM-OCR auf der eingebauten Grafikeinheit oder dem Prozessor
-                (nicht ganz so genau). Welche Seiten es waren, steht im Protokoll unter "Details".
+                (nicht ganz so genau), auch in Tabellen. Welche Seiten es waren, steht im Protokoll unter "Details".
   Fraktur       liest alte Drucke in gebrochener Schrift. Das Programm erkennt sie selbst.
 
 
@@ -70,9 +70,9 @@ Ohne Fenster
 
 Voraussetzungen
 
-  Windows 10 oder 11 mit 64 Bit. Für "Maximal" 5 GB freier Arbeitsspeicher. Für Handschrift
+  Windows 10 oder 11 mit 64 Bit. Für "Maximal" 8 GB Arbeitsspeicher. Für Handschrift
   entweder eine NVIDIA-Grafikkarte mit möglichst 12 GB Speicher, aktuellem Treiber und 16 GB Platz auf der Festplatte oder, ohne eine
-  solche, 16 GB Arbeitsspeicher, davon gut 6 GB frei.
+  solche, 16 GB Arbeitsspeicher.
 
 
 Wenn etwas nicht klappt

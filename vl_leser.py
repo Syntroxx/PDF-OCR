@@ -13,7 +13,8 @@ In zwei Schritten (das Programm braucht nur die Blöcke, die es ersetzen könnte
            bestimmt); danach ist n vergessen, auch bei leerer Liste. Das Modell liest jeden Block für sich (Stapelgröße 1):
            Ein Block liest sich so genau wie in der ganzen Seite.
 Vor der ersten Anfrage meldet der Dienst {"bereit": true}. Ausgaben der Bibliotheken gehen nach stderr.
-Eine Anfrage "lesen" mit "weiter": true merkt sich n weiter: Danach können andere Blöcke derselben Seite folgen.
+Eine Anfrage "lesen" mit "weiter": true merkt sich n weiter: Danach können andere Blöcke derselben Seite folgen. Mit "tabelle": true sind die Blöcke
+Tabellen: Qwen schreibt je Tabellenzeile eine Zeile, die Zellen durch | getrennt.
 Mit --qwen SERVER MODELL BILDTEIL liest Qwen3.5-9B die Blöcke (llama-server von llama.cpp mit zwei GGUF-Dateien) statt
 PaddleOCR-VL: Handschrift liest es besser (Entwicklungsseiten 2026-12-23: 931 statt 866 von 1017 Wörtern) und mehr als doppelt so
 schnell. Von PaddleOCR-VL bleibt nur das Layoutmodell, das große Modell wird nicht geladen. Der Server läuft auf diesem Rechner,
@@ -58,6 +59,8 @@ QWEN = dict(auftrag="Schreibe den Text in diesem Bild (Handschrift oder Druck, m
                     "Zeilenumbrüche des Bilds. Nichts übersetzen, verbessern, erklären oder ergänzen. Formeln in LaTeX zwischen "
                     "$-Zeichen. Gib nur die Abschrift aus.",
             kontext=2048, bild_max=1024, kachel=1024, frist=120, optionen=["-t", "2", "-fa", "off"])
+QWEN_TABELLE = ("Schreibe den Inhalt dieser Tabelle (Handschrift oder Druck, meist Deutsch) genau so ab, wie er dasteht: jede Tabellenzeile in eine Zeile, "
+                "die Zellen durch | getrennt. Leere Zellen bleiben leer. Nichts übersetzen, verbessern, erklären oder ergänzen. Gib nur die Abschrift aus.")
 qwen = None
 if "--qwen" in sys.argv[1:]:
     try:                                                # gleich starten: Er lädt, während PaddlePaddle startet
@@ -188,7 +191,7 @@ for zeile in sys.stdin:
             bild, alle, layout = gemerkt[nr] if anfrage.get("weiter") else gemerkt.pop(nr)
             boxen, bloecke = anfrage.get("boxen") or [], []
             if boxen and qwen is not None:
-                bloecke = qwen.schreibe(bild, [b for b in alle if any(_gleich(b[1], x) for x in boxen)])
+                bloecke = qwen.schreibe(bild, [b for b in alle if any(_gleich(b[1], x) for x in boxen)], QWEN_TABELLE if anfrage.get("tabelle") else None)
             elif boxen:
                 ZUSTAND.update(modus="lesen", layout=layout, boxen=boxen)
                 try:
