@@ -31,7 +31,8 @@ jobs:
           Start-Process $env:RUNNER_TEMP/tesseract.exe /S -Wait
           Start-Process $env:RUNNER_TEMP/innosetup.exe "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/ALLUSERS" -Wait
       - name: Install Python packages
-        run: python -m pip install --require-hashes --only-binary :all: -r build_requirements.txt
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r build_requirements.txt
       - name: Build
         env:
           TEMP: ${{ runner.temp }}
