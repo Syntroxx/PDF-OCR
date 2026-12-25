@@ -10,7 +10,7 @@ If a module is missing (PaddleOCR, formulas, handwriting), the setting that need
 The texts here are in English and go through T() (language.py, German in texts_de.py).
 """
 
-__version__ = "2.6.0"      # MAJOR.MINOR.PATCH; build_portable.py puts it into the manuals
+__version__ = "2.6.2"      # MAJOR.MINOR.PATCH; build_portable.py puts it into the manuals
 
 import atexit
 import ctypes
