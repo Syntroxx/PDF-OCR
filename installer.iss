@@ -51,8 +51,8 @@ en.Formulas=Recognize formulas (downloads {#FormulasMB} MB)
 de.Formulas=Formeln erkennen (lädt {#FormulasMB} MB)
 en.Handwriting=Handwriting on the NVIDIA graphics card (10 GB, downloaded by the program after setup)
 de.Handwriting=Handschrift mit der NVIDIA-Grafikkarte (10 GB, lädt das Programm nach der Installation)
-en.HandwritingCpu=Handwriting (1.6 GB, downloaded by the program after setup)
-de.HandwritingCpu=Handschrift (1,6 GB, lädt das Programm nach der Installation)
+en.HandwritingCpu=Handwriting and formulas (1.6 GB, downloaded by the program after setup)
+de.HandwritingCpu=Handschrift und Formeln (1,6 GB, lädt das Programm nach der Installation)
 en.PathTooLong=This folder path is too long. Please choose a shorter one.
 de.PathTooLong=Dieser Ordnerpfad ist zu lang. Bitte einen kürzeren wählen.
 en.SettingsToo=Also delete your settings and your own word list?
@@ -102,6 +102,7 @@ Filename: "{app}\{#Name}.exe"; Parameters: "--updated"; Check: Restart; Flags: n
 
 [UninstallDelete]
 ; What the program itself has created
+Type: filesandordirs; Name: "{app}\source"
 Type: filesandordirs; Name: "{app}\paddle"
 Type: filesandordirs; Name: "{app}\paddle_gpu"
 Type: filesandordirs; Name: "{app}\paddle_gpu.neu"

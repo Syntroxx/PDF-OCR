@@ -14,7 +14,7 @@ markieren und kopieren lässt. Die Seiten sehen aus wie vorher.
 - **Leicht zu prüfen:** Das Fenster zeigt jede Seite mit den erkannten Wörtern und ihrem Text.
 - **Formeln** werden lesbarer Text wie `√(5² + 2²) = √29`.
 - **Handschrift** auf jedem PC, auch in Tabellen (optional): das Bildmodell Qwen auf einer NVIDIA-Grafikkarte, sonst das kleinere
-  GLM-OCR.
+  GLM-OCR, das dann auch die Formeln liest.
 - Oberfläche auf Deutsch und Englisch.
 
 ## Installieren
@@ -45,6 +45,9 @@ mittelmäßige Scans aussieht. Jedes Wort zählt, auch Zahlen und Formeln.
 | Dieselben Seiten, GLM-OCR | 63 % |
 
 Angaben für Genauigkeit „Maximal“.
+
+Formeln zählen nach Zeichen: Von 489 Formeln auf 57 Seiten aus Büchern, Prüfungen, Aufsätzen und Folien sind mit GLM-OCR 93 % der Zeichen richtig, mit
+dem Formelmodul (PP-FormulaNet) 92 %. Ohne einen einzigen Fehler liest GLM-OCR 48 % dieser Formeln, das Formelmodul 39 %.
 
 ## Ohne Fenster
 

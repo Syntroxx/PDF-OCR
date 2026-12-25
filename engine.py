@@ -2024,7 +2024,8 @@ def ocr_page_paddle(pimg, pool, threads=1, fast=False, service=None, small=None,
 
     def finish(words, weights):                       # insert recognized formulas, then blocks of the handwriting model, which comes last:
         words, weights = _insert_formulas(words, weights, formulas)   # it only reads what could replace this reading
-        vl = _vl_read(service, vl_image, frame, px_per_pt, img_rot, pimg, report, words) if with_vl else []
+        done = [r for _, r, *_ in formulas[0]] if formulas and service.with_handwriting else []
+        vl = _vl_read(service, vl_image, frame, px_per_pt, img_rot, pimg, report, words, done) if with_vl else []
         return _vl_insert(words, weights, vl)
     if not is_worthwhile:
         return finish(*without_paddle())
@@ -2106,6 +2107,84 @@ def _read_formulas(service, rgb, frame, px_per_pt, img_rot, pimg, report):
                         readers.formula_flat(latex)))
     w0, h0 = pimg.rgb.shape[1] / pimg.scale, pimg.rgb.shape[0] / pimg.scale       # unrotated, in pt
     return out, (img_rot, w0, h0)
+
+
+_WORD = re.compile(r"(\W*)([^\W\d_]+(?:-[^\W\d_]+)*)(\W*)")          # punctuation, letters, punctuation
+
+
+def _plain(t):
+    """Letters only, small and without accents: "Für" and "fur" are the same word, read well and badly"""
+    return "".join(c for c in unicodedata.normalize("NFKD", t.lower()) if c.isalpha())
+
+
+def _words_from_line_reader(lines, old_words):
+    """The line reader reads words better than the formula models. They write several without gaps, lose letters and dots, and stick them to the signs next to
+    them ("kannundsolltemansicmerken!", "4(a)Homogene"). Where the old words have (almost) the same letters, their spelling and their gaps count."""
+    parts = [(m.groups(), _plain(m.group(2)), lexicon.is_valid(m.group(2))) for t in old_words if (m := _WORD.fullmatch(t))]
+
+    def like(run):
+        """[(punctuation, letters, punctuation), …] of the old words that this run of letters consists of, or None"""
+        plain, known = _plain(run), lexicon.is_valid(run)
+        for part, letters, _ in parts:
+            if letters == plain:
+                return [part]
+        close = [] if known else [(difflib.SequenceMatcher(None, letters, plain, autojunk=False).ratio(), n) for n, (_, letters, valid) in enumerate(parts) if valid and abs(len(letters) - len(plain)) <= 2]
+        if close and max(close)[0] >= 0.85:
+            return [parts[max(close, key=lambda x: (x[0], -x[1]))[1]][0]]
+        # several words: cover the letters from left to right with as few errors as possible (best: errors, words so far, where from, which word)
+        size = len(plain)
+        best = [(0, 0, None, None)] + [(size + 1, 0, None, None)] * size
+        for k in range(size):
+            errors, count = best[k][:2]
+            steps = [(k + 1, 1, None)] if k + 1 <= size else []
+            for part, letters, valid in parts:
+                n = len(letters)
+                if n >= (2 if valid else 5) and plain.startswith(letters, k):
+                    steps.append((k + n, 0, part))
+                elif valid and n >= 4:
+                    steps += [(k + m, 1, part) for m in (n - 1, n, n + 1)
+                              if k + m <= size and difflib.SequenceMatcher(None, letters, plain[k:k + m], autojunk=False).ratio() >= 0.8]
+            for to, cost, part in steps:
+                new = errors + cost, count + 1, k, part
+                if to <= size and new[:2] < best[to][:2]:
+                    best[to] = new
+        if size < 6 or best[size][0] > (0 if known else 0.15 * size):          # ("derVorfaktor" passes for a compound)
+            return None
+        found, k = [], size
+        while k:
+            _, _, before, part = best[k]
+            found.append(part or ("", plain[before:k], ""))
+            k = before
+        return found[::-1] if len(found) > 1 else None
+
+    def line(z):
+        out, at = "", 0
+        for m in re.finditer(r"[A-Za-zÄÖÜäöüß]{3,}", z):
+            out += z[at:m.start()]
+            at = m.end()
+            found = None if out[-1:] in ("_", "^") or m.group() in readers.FUNCTIONS else like(m.group())
+            if found is None:
+                out += m.group()
+                continue
+            if out and not out[-1].isspace() and not found[0][0] and out[-1] not in "([{„“\"'′|‖⟨/-–":
+                out += " "
+            out += " ".join(p[1] for p in found)
+            behind = found[-1][2]
+            while behind and z[at:at + 1] == behind[0]:
+                out, at, behind = out + behind[0], at + 1, behind[1:]
+            if z[at:at + 1] and not z[at].isspace() and z[at] not in ")]}.,;:!?“”\"'′|‖⟩/-–_^":
+                out += " "
+        return " ".join((out + z[at:]).split())
+    return [line(z) for z in lines]
+
+
+def _left_out(word, lines):
+    """Is this a real word that the formula model has left out (typed text next to a formula)?"""
+    m = _WORD.fullmatch(word)
+    letters, formula = _plain(m.group(2)) if m else "", _plain("".join(lines))
+    if len(letters) < 4 or letters in formula or not lexicon.is_valid(m.group(2)):
+        return False
+    return max((difflib.SequenceMatcher(None, letters, formula[i:i + len(letters)], autojunk=False).ratio() for i in range(max(1, len(formula) - len(letters) + 1))), default=0) < 0.75
 
 
 def _numbers_from_line_reader(lines, old_words):
@@ -2448,7 +2527,13 @@ def _insert_formulas(words, weights, formulas):
                 replaced += ws
         if inside and not replaced:
             continue                                    # none of this is this formula: the old reading stays
-        lines = _numbers_from_line_reader(lines, [w.text for w, _ in replaced])
+        replaced_texts = [w.text for w, _ in replaced]
+        lines = _words_from_line_reader(_numbers_from_line_reader(lines, replaced_texts), replaced_texts)
+        left_out = {id(w) for w, _ in replaced if _left_out(w.text, lines)}         # stay like the labels
+        labels |= left_out
+        replaced = [x for x in replaced if id(x[0]) not in left_out]
+        if left_out and not replaced:
+            continue                                    # only text here, and the formula says something else
         # Position: the formula region of the layout detection (more exact than the old reading), without the height of lines that
         # stay; the formula lies between the nearest one that stays above and the one below
         area_rect = pymupdf.Rect(rect)
@@ -2545,7 +2630,7 @@ def _vl_on(service, vl=None):
     return service is not None and bool(vl) and (readers.vl_available() or readers.hw_folder() is not None)
 
 
-def _vl_read(service, rgb, frame, px_per_pt, img_rot, pimg, report, words):
+def _vl_read(service, rgb, frame, px_per_pt, img_rot, pimg, report, words, done=()):
     """Blocks of text on the page read by the handwriting model -> ([(lines of readable text, rectangle, kind)] in display coordinates (pt,
     rotated like the image for PaddleOCR), orientation), without the kinds VL_WITHOUT and without blocks in which the model went round
     in circles.
@@ -2589,6 +2674,9 @@ def _vl_read(service, rgb, frame, px_per_pt, img_rot, pimg, report, words):
 
     def pair(lines, r):                               # (words of the program, words of the model) in a block
         return _vl_old(words, r, to_display), [t for z in lines for t in z.split()]
+    # done: formulas that the same model (GLM-OCR) has already read as formulas. With the instruction for text it would only take time and read them worse
+    layout = [(kind, box) for kind, box in layout if kind not in VL_FORMULA or not any(
+        (rectangle(box) & r).get_area() > 0.5 * rectangle(box).get_area() for r in done)]
     old = [(kind, box, _vl_old(words, rectangle(box), to_display)) for kind, box in layout if kind not in VL_WITHOUT]
     # 1. If Tesseract and PaddleOCR almost never agree (VL_AGREED), it is handwriting: read all blocks. Otherwise the blocks that could replace
     #    by themselves (a formula block can do that too, see _vl_insert); if one does, it is a page with handwriting.
@@ -2840,9 +2928,28 @@ def _table_places(lines, inside, rect):
     if len(new_words) > 1.5 * len(old_words):
         orientation = iter(_table_words([w for z in new_words for w in z], [w for z in old_words for w in z], rect, True))
         return [[next(orientation) for _ in z] for z in new_words]
-    good = [[difflib.SequenceMatcher(None, _comparable(x), "".join(t[0] for t in y), autojunk=False).ratio() + 0.05 for y in old_words] for x in lines]
-    pair = dict(_best_sequence(good))
-    out = [_table_words(z, old_words[pair[j]], pymupdf.Rect(rect.x0, old_words[pair[j]][0][1].y0, rect.x1, old_words[pair[j]][0][1].y1), False) if j in pair else None for j, z in enumerate(new_words)]
+    def similar(x, y):
+        return difflib.SequenceMatcher(None, _comparable(x), "".join(t[0] for t in y), autojunk=False).ratio()
+
+    def side_by_side(row, cells):
+        return all(min(a[1].x1, b[1].x1) - max(a[1].x0, b[1].x0) < 0.3 * min(a[1].width, b[1].width) for a in row for b in cells)
+    pair = dict(_best_sequence([[similar(x, y) + 0.05 for y in old_words] for x in lines]))
+    rows, taken = {}, set(pair.values())
+    for j, i in pair.items():
+        # Cells of a row at different heights (handwriting, formulas) have become several old lines: a neighbouring one without a counterpart belongs to
+        # the row if it stands beside its words (not below, like the 92 in "²³⁵₉₂U") and makes it more similar to the line of the model (about half of its
+        # characters are found there)
+        rows[j] = old_words[i]
+        for step in (-1, 1):
+            k = i + step
+            while 0 <= k < len(old_words) and k not in taken and side_by_side(rows[j], old_words[k]):
+                both = sorted(((c, b, i, w) for c, b, _, w in rows[j] + old_words[k]), key=lambda t: t[1].x0)
+                if similar(lines[j], both) <= similar(lines[j], rows[j]):
+                    break
+                rows[j] = both
+                taken.add(k)
+                k += step
+    out = [_table_words(z, rows[j], pymupdf.Rect(rect.x0, rows[j][0][1].y0, rect.x1, rows[j][0][1].y1), False) if j in pair else None for j, z in enumerate(new_words)]
     for j, z in enumerate(new_words):
         if out[j] is None:
             before, after = next((k for k in range(j - 1, -1, -1) if out[k]), None), next((k for k in range(j + 1, len(new_words)) if k in pair), None)
@@ -4145,7 +4252,7 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, serv
             service.lines_on_gpu()            # starts in the background while the first pages are read
         if formulas and with_gpu and FORMULAS_GPU:
             service.formulas_on_gpu()           # likewise
-        if vl_on and image_pages:
+        if (vl_on or service is not None and service.with_handwriting) and image_pages:
             service.vl_start_ahead()             # likewise (the model almost always reads along on pages with images of their own)
 
         def submit_more():
@@ -4416,11 +4523,11 @@ def process_pdf(src, dst, log=print, progress=None, cancel=None, auto_rotate=Tru
                         if session is not None:
                             session.service = service
                     service.with_formulas = formulas
-                    service.with_handwriting = _vl_on(service, vl) and not readers.vl_available()
+                    service.with_handwriting = readers.glm_available() and (formulas or _vl_on(service, vl))
                     lacking = service.with_handwriting and _memory_lacking(readers.PADDLE_RESERVE + readers.HW_RESERVE, total, free, promised)
                     if lacking:
                         service.with_handwriting = vl = False
-                        log("  " + T("Note: Not enough free memory for handwriting (free: {free} GB, needed: about {gb} GB). Reading without GLM-OCR; "
+                        log("  " + T("Note: Not enough free memory for GLM-OCR (free: {free} GB, needed: about {gb} GB). Reading without it; "
                                      "closing other programs helps.", free=decimal(lacking[0] / 2 ** 30), gb=decimal(lacking[1] / 2 ** 30)) + "\n")
                 else:
                     log("  " + T("Note: {reason} Reading without PaddleOCR.", reason=why) + "\n")

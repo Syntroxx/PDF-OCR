@@ -27,7 +27,8 @@ Einstellungen
                 Normal: liest gründlich mit Tesseract.
                 Maximal: liest Scans und Bilder zusätzlich mit PaddleOCR und nimmt je Wort die bessere Lesung. Viel genauer
                 bei Tabellen, Diagrammen und schwierigen Vorlagen, etwa doppelt so langsam.
-  Formeln       schreibt Formeln lesbar in den Text, etwa √(5² + 2²) = √29. Rund 8 Sekunden je Formel.
+  Formeln       schreibt Formeln lesbar in den Text, etwa √(5² + 2²) = √29. Rund 8 Sekunden je Formel, mit GLM-OCR (siehe
+                Handschrift) wenige Sekunden.
   Handschrift   Seiten, die nach Handschrift aussehen, liest bei "Maximal" zusätzlich ein eigenes Modell: Qwen auf einer
                 NVIDIA-Grafikkarte ab 10 GB Speicher, sonst GLM-OCR auf der eingebauten Grafikeinheit oder dem Prozessor
                 (nicht ganz so genau), auch in Tabellen. Welche Seiten es waren, steht im Protokoll unter "Details".
@@ -39,7 +40,7 @@ Module
   PaddleOCR (@PADDLEOCR_MB@), Formeln (@FORMULAS_MB@) und Handschrift (Qwen 10 GB oder GLM-OCR 1,6 GB) wählt man bei der
   Installation oder lädt sie später in den Einstellungen unter "Module". Dort steht auch, wie viel Platz sie belegen, und dort lassen
   sie sich wieder entfernen. Ein unterbrochener Download geht beim nächsten Start weiter. In der portablen ZIP liegen PaddleOCR und
-  Formeln schon bei.
+  Formeln schon bei. GLM-OCR liest auch Formeln, das Modul dafür braucht man dann nicht.
 
 
 Updates

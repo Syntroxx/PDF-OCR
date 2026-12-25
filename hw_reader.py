@@ -1,4 +1,4 @@
-"""Reader service for handwriting without an NVIDIA graphics card. Runs in the environment of PaddleOCR (folder "paddle"): PP-DocLayout_plus-L
+"""Reader service for handwriting and formulas without an NVIDIA graphics card. Runs in the environment of PaddleOCR (folder "paddle"): PP-DocLayout_plus-L
 finds the text blocks of a page on the processor, GLM-OCR (0.9 billion parameters, in llama.cpp) transcribes them, on the graphics unit if that
 is able to (via Vulkan, including one built into the processor), otherwise on the processor. The trial during setup has recorded in geraet.json
 which one it is.
@@ -10,11 +10,15 @@ Protocol as in vl_reader.py, one line of JSON per request and answer:
           {"read": n, "boxes": […], "more": true}         -> {"blocks": [[kind, box, text], …]}; without "more" the page is forgotten afterwards.
                                                              ("table": true changes nothing here: GLM-OCR reads tables best as text)
                                                              Once with "fell_back": true if the graphics unit failed and the processor continues
+          {"formulas": "page.png"}                        -> {"formulas": [[LaTeX, score, [x0, y0, x1, y1]], …]} as from paddle_reader.py: the same model finds the formulas,
+                                                             GLM-OCR reads them (2026-12-25: 0.5 to 3 instead of 10 seconds per formula, better on scans and handwriting)
 With --probe (modules.py): read a sample image on the processor and the graphics unit, choose the device, report {"probe": text, "device": …}
 and end (return code 0, or {"error": …} and 1 after an error)."""
 import collections
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -28,6 +32,10 @@ sys.stdout = sys.stderr
 
 FOLDER, THREADS = Path(sys.argv[1]).absolute(), sys.argv[2]
 LAYOUT, THRESHOLD = "PP-DocLayout_plus-L", 0.3
+FORMULA_MIN = 0.5                                                 # minimum score of a formula region, as in paddle_reader.py
+FORMULA_SCALE, FORMULA_PIXELS = 1.5, 1.5e6                        # images of formulas are enlarged, up to this size (GLM-OCR sees 1.6e6 pixels): 200 formulas from
+                                                                   # an open data set, 6.8 -> 2.3 % wrong characters; twice as large: 1.9 %, but worse on real pages
+FORMULA_WHOLE = 5e5                                               # larger ones (pixels at 200 dpi, about seven lines) are read line by line right away (see formulas_of)
 REMEMBERED_MAX = 32                                                # so many pages between layout and reading (pages run in parallel)
 # Vulkan is in a folder of its own and is only loaded if the graphics unit is to read: this way a faulty driver does not disturb the processor. The path
 # is relative to llama-server.exe (llama.cpp does not read it as UTF-8). Without COOPMAT2, an NVIDIA extension: with it, the 12th or 84th of 190 blocks
@@ -104,8 +112,71 @@ except Exception as e:                                          # noqa: BLE001
     sys.exit(1)
 
 
+found = collections.OrderedDict()                                # checksum of the image -> what the layout model has found there
+
+
+def layout_boxes(image):
+    """[(kind, score, box)] of the layout model. The formulas and the text blocks of a page are asked for one after the other: calculate only once"""
+    key = hashlib.blake2b(image.tobytes(), digest_size=16).digest()
+    if key not in found:
+        found[key] = [(b["label"], float(b["score"]), [float(v) for v in b["coordinate"]]) for b in layout.predict(image, layout_nms=True)[0]["boxes"]]
+        while len(found) > REMEMBERED_MAX:
+            found.popitem(last=False)
+    return found[key]
+
+
 def layout_of(image):
-    return blocks_from([(b["label"], [float(v) for v in b["coordinate"]]) for b in layout.predict(image, layout_nms=True)[0]["boxes"]])
+    return blocks_from([(kind, box) for kind, _, box in layout_boxes(image)])
+
+
+def latex_of(answer):
+    """Answer of GLM-OCR -> LaTeX without the dollar signs around it; several formulas become lines"""
+    return " \\\\ ".join(p for p in (p.strip().strip("$").strip() for p in re.split(r"\$\$|(?<!\\)\\[\[\]]", answer)) if p)
+
+
+def formula_lines(crop):
+    """Lines of a calculation with several lines: [(top, bottom)] in the image, separated where it is white over the whole width; [] if there is only one"""
+    gray = crop.min(2)
+    ink = (gray < np.median(gray) - 60).astype(np.uint8)
+    characters = sorted(int(h) for h, area in cv2.connectedComponentsWithStats(ink)[2][1:, 3:5] if area >= 12 and h >= 5)
+    rows = np.flatnonzero(ink.sum(1) > 1)
+    if not characters or not len(rows):
+        return []
+    size = characters[len(characters) // 2]
+    lines = []
+    for part in np.split(rows, np.flatnonzero(np.diff(rows) > max(6, 0.6 * size)) + 1):
+        top, bottom = int(part[0]), int(part[-1]) + 1
+        columns = np.flatnonzero(ink[top:bottom].sum(0))
+        scrap = bottom - top < 0.9 * size or columns[-1] - columns[0] < 0.12 * ink.shape[1]        # limit of a sum, index: belongs to its neighbour
+        if lines and (scrap or lines[-1][2]):
+            lines[-1] = lines[-1][0], bottom, scrap and lines[-1][2]
+        else:
+            lines.append((top, bottom, scrap))
+    edge = max(2, int(0.3 * size))
+    return [(max(0, top - edge), min(len(ink), bottom + edge)) for top, bottom, _ in lines] if len(lines) > 1 else []
+
+
+def read_formula(crop):
+    f = min(FORMULA_SCALE, (FORMULA_PIXELS / (crop.shape[0] * crop.shape[1])) ** 0.5)
+    return latex_of(transcriber.read([cv2.resize(crop, None, fx=f, fy=f, interpolation=cv2.INTER_CUBIC) if f > 1 else crop], "Formula Recognition:")[0])
+
+
+def formulas_of(image):
+    """Formula regions of the page and their content as LaTeX (like formulas in paddle_reader.py)"""
+    out = []
+    for kind, score, box in layout_boxes(image):
+        x0, y0, x1, y1 = (max(0, int(round(v))) for v in box)
+        if kind != "formula" or score < FORMULA_MIN or x1 - x0 < 4 or y1 - y0 < 4:
+            continue
+        # The answer for a long calculation would be cut off (Transcriber.read then returns nothing): line by line. Everything else in one piece, because white
+        # gaps are not only between lines, also between a sum and its limits (development pages: 262 instead of 315 wrong characters)
+        crop = image[y0:y1, x0:x1]
+        lines = formula_lines(crop) if crop.shape[0] * crop.shape[1] > FORMULA_WHOLE else []
+        latex = "" if lines else read_formula(crop)
+        lines = lines or ([] if latex else formula_lines(crop))
+        out += [[read_formula(crop[top:bottom]), score, [float(x0), float(y0 + top), float(x1), float(y0 + bottom)]] for top, bottom in lines] or [
+            [latex, score, [float(x0), float(y0), float(x1), float(y1)]]]
+    return out
 
 
 def probe():
@@ -166,8 +237,14 @@ for line in sys.stdin:
                 answer["fell_back"] = reported = True
             send(answer)
             continue
-        with open(request["layout"], "rb") as f:                # (cv2.imread fails on Windows with paths that contain umlauts)
+        with open(request.get("formulas") or request["layout"], "rb") as f:                # (cv2.imread fails on Windows with paths that contain umlauts)
             image = cv2.imdecode(np.frombuffer(f.read(), np.uint8), cv2.IMREAD_COLOR)
+        if "formulas" in request:
+            answer = {"formulas": formulas_of(image)}
+            if transcriber.fell_back and not reported:
+                answer["fell_back"] = reported = True
+            send(answer)
+            continue
         blocks, latest_id = layout_of(image), latest_id + 1
         remembered[latest_id] = image, blocks
         while len(remembered) > REMEMBERED_MAX:

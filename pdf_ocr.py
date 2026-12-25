@@ -10,7 +10,7 @@ If a module is missing (PaddleOCR, formulas, handwriting), the setting that need
 The texts here are in English and go through T() (language.py, German in texts_de.py).
 """
 
-__version__ = "2.6.2"      # MAJOR.MINOR.PATCH; build_portable.py puts it into the manuals
+__version__ = "2.7.0"      # MAJOR.MINOR.PATCH; build_portable.py puts it into the manuals
 
 import atexit
 import ctypes
@@ -607,6 +607,7 @@ class App(tk.Tk):
         """Which modules are there (…_ok), which can be downloaded (missing)?"""
         self.paddle_ok, self.paddle_why = readers.available()
         self.formulas_ok = self.paddle_ok and readers.formulas_available()
+        self.glm_formulas = self.paddle_ok and readers.glm_available()     # GLM-OCR also reads the formulas: the module for them is not needed
         qwen = self.paddle_ok and readers.vl_available() and readers.qwen() is not None
         glm = self.paddle_ok and readers.hw_folder() is not None
         self.writer = "Qwen" if qwen else "GLM-OCR" if glm else ""        # who reads handwriting: on the graphics card or on the processor
@@ -649,6 +650,8 @@ class App(tk.Tk):
             return T("removing …") if name == self.module_leaving or name in modules.dependents(self.module_leaving) else T("installed"), ""
         g = self.module_sizes.get(name)
         text = T("installed, uses {amount}", amount=modules.amount(g)) if g else T("installed")
+        if name == "formulas" and self.glm_formulas:
+            text += " · " + T("not needed, GLM-OCR reads the formulas")
         if name == "hw":
             text += " · " + (T("runs on the graphics unit") if readers.hw_device() else T("runs on the processor"))
         return text, T("Remove")

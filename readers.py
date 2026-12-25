@@ -860,25 +860,41 @@ _CHARS = dict(cdot="·", times="×", div="÷", pm="±", mp="∓", ast="*", star=
                 rVert="‖", langle="⟨", rangle="⟩", lfloor="⌊", rfloor="⌋", lceil="⌈", rceil="⌉", ldots="…", cdots="⋯",
                 dots="…", vdots="⋮", ddots="⋱", prime="′", degree="°", triangle="△", square="□", checkmark="✓", hbar="ℏ",
                 ell="ℓ", Re="ℜ", Im="ℑ", aleph="ℵ", percent="%", therefore="∴", because="∵", cdotp="·",
-                centerdot="·", textdegree="°", lbrace="{", rbrace="}", dagger="†")
+                centerdot="·", textdegree="°", lbrace="{", rbrace="}", dagger="†",
+                # less common ones (2026-12-25: 331 of 1538 formulas from open data sets contain one of them or an equation number)
+                lt="<", gt=">", colon=":", backslash="\\", lbrack="[", rbrack="]", llbracket="⟦", rrbracket="⟧", top="⊤", bot="⊥", lesssim="≲", gtrsim="≳",
+                lessapprox="⪅", gtrapprox="⪆", nleq="≰", ngeq="≱", nless="≮", ngtr="≯", prec="≺", succ="≻", preceq="⪯", succeq="⪰", lessdot="⋖",
+                gtrdot="⋗", lll="⋘", ggg="⋙", asymp="≍", doteq="≐", triangleq="≜", coloneqq="≔", thicksim="∼", approxeq="≊", varpropto="∝", models="⊨",
+                vdash="⊢", dashv="⊣", oplus="⊕", ominus="⊖", otimes="⊗", oslash="⊘", odot="⊙", boxplus="⊞", boxminus="⊟", boxtimes="⊠", boxdot="⊡",
+                uplus="⊎", sqcup="⊔", sqcap="⊓", bigcup="⋃", bigcap="⋂", bigsqcup="⊔", bigoplus="⊕", bigotimes="⊗", bigodot="⊙", biguplus="⊎",
+                bigwedge="⋀", bigvee="⋁", coprod="∐", amalg="∐", iiint="∭", oiint="∯", subsetneq="⊊", supsetneq="⊋", nsubseteq="⊈", nsupseteq="⊉",
+                sqsubset="⊏", sqsupset="⊐", sqsubseteq="⊑", sqsupseteq="⊒", nmid="∤", nparallel="∦", complement="∁", longleftrightarrow="↔",
+                Longleftarrow="⇐", longmapsto="↦", hookrightarrow="↪", hookleftarrow="↩", twoheadrightarrow="↠", twoheadleftarrow="↞",
+                rightharpoonup="⇀", leftharpoonup="↼", rightleftharpoons="⇌", rightleftarrows="⇄", leftrightarrows="⇆", rightsquigarrow="⇝",
+                leadsto="⇝", updownarrow="↕", Uparrow="⇑", Downarrow="⇓", nearrow="↗", searrow="↘", swarrow="↙", nwarrow="↖",
+                upharpoonright="↾", dotsc="…", dotso="…", hdots="…", dotsb="⋯", dotsm="⋯", dotsi="⋯", ddagger="‡", sharp="♯", flat="♭", natural="♮",
+                sphericalangle="∢", bigcirc="○", Box="□", blacksquare="■", diamond="⋄", Diamond="◇", bigstar="★", triangledown="▽", bigtriangleup="△",
+                bigtriangledown="▽", triangleleft="◁", triangleright="▷", wp="℘", imath="i", jmath="j", surd="√", S="§", pounds="£")
 _CHARS["in"] = _CHARS.pop("in_")
-_FUNCTIONS = {"sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh", "log", "ln",
+FUNCTIONS = {"sin", "cos", "tan", "cot", "sec", "csc", "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh", "coth", "log", "ln",
                "lg", "exp", "lim", "max", "min", "sup", "inf", "det", "dim", "ker", "gcd", "deg", "arg", "Pr"}
 _BRACKETS = {"(": "(", ")": ")", "[": "[", "]": "]", "\\{": "{", "\\}": "}", "|": "|", ".": "", "\\|": "‖", "/": "/"}
 _EMPTY = {"quad": " ", "qquad": " ", ",": " ", ";": " ", ":": " ", ">": " ", "!": "", " ": " ", "enspace": " ",
          "thinspace": " ", "medspace": " ", "thickspace": " ", "hfill": " ", "negthinspace": ""}   # "\," mainly before units
 _WRAPPED = {"textcircled", "boxed", "fbox", "cancel", "bcancel", "xcancel", "mathop", "mathbin", "mathrel", "mathord",
-             "underbrace", "overbrace", "mbox", "hbox", "textsf", "texttt", "textup", "textnormal", "mathnormal", "emph"}
-_WITHOUT = {"left", "right", "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr", "displaystyle",
-         "textstyle", "scriptstyle", "limits", "nolimits", "middle", "nonumber", "notag", "hline", "cline", "phantom"}
+             "underbrace", "overbrace", "mbox", "hbox", "textsf", "texttt", "textup", "textnormal", "mathnormal", "emph", "ensuremath", "smash"}
+_WITHOUT = {"left", "right", "big", "Big", "bigg", "Bigg", "bigl", "bigr", "Bigl", "Bigr", "biggl", "biggr", "Biggl", "Biggr",
+         "bigm", "Bigm", "biggm", "Biggm", "displaystyle", "textstyle", "scriptstyle", "limits", "nolimits", "middle", "nonumber", "notag", "hline",
+         "cline", "phantom", "hphantom", "vphantom"}
 _STYLE = {"text", "textrm", "textit", "textbf", "mathrm", "mathit", "mathbf", "mathsf", "mathtt", "boldsymbol", "bm",
             "mathcal", "mathscr", "mathfrak", "rm", "bf", "it"}
 _DOUBLE = dict(zip("RNZQCPE", "ℝℕℤℚℂℙ𝔼"))
 _ACCENT = {"vec": "\u20d7", "overrightarrow": "\u20d7", "overleftarrow": "\u20d6", "hat": "\u0302", "widehat": "\u0302",
-           "tilde": "\u0303", "widetilde": "\u0303", "dot": "\u0307", "ddot": "\u0308", "bar": "\u0304",
+           "tilde": "\u0303", "widetilde": "\u0303", "dot": "\u0307", "ddot": "\u0308", "dddot": "\u20db", "bar": "\u0304", "mathring": "\u030a",
+           "check": "\u030c", "widecheck": "\u030c", "breve": "\u0306", "acute": "\u0301", "grave": "\u0300",
            "overline": "\u0305", "underline": "\u0332"}
 _TOKEN = re.compile(r"\\[A-Za-z]+\*?|\\.|[{}^_&\[\]]|\s+|.", re.S)
-_RELATION = "=<>≤≥≠≈≡∼→←↔⇒⇐⇔∈∉⊂⊆⊃⊇∝≃≅"
+_RELATION = "=<>≤≥≠≈≡∼→←↔⇒⇐⇔∈∉⊂⊆⊃⊇∝≃≅≲≳⪅⪆≺≻⪯⪰≍≐≜≔⊊⊋"
 # Entries of a matrix stay without gaps ("2·2+(-2)·3"): the characters that _spacing puts spaces around are placeholders there (private
 # plane 15) until afterwards; otherwise only a space like the one between the entries would separate them
 # ("2·2 + (-2) · 3 2·5 + (-2) · 1")
@@ -888,7 +904,7 @@ _MATRIX_BRACKET = {"pmatrix": "()", "bmatrix": "[]", "Bmatrix": "{}", "vmatrix":
 
 
 class _Latex:
-    """Small LaTeX reader for the output of PP-FormulaNet -> readable text (lines)."""
+    """Small LaTeX reader for the output of PP-FormulaNet and GLM-OCR -> readable text (lines)."""
 
     def __init__(self, latex):
         self.t = [t for t in _TOKEN.findall(latex)]
@@ -926,7 +942,17 @@ class _Latex:
         return None
 
     def sequence(self, until=None, raw=False):
-        out = []
+        out, word, bare = [], False, False          # word: the last thing was a word (\\mathrm{Meter}, \\sin); bare: a superscript or subscript
+                                                         # without anything before it ("⁴₂He")
+
+        def add(x, is_word=False):
+            """Words do not stick to what is next to them ("5823900 Meter", "2 sin x")"""
+            nonlocal word, bare
+            if x and not raw and not bare and (is_word and out and out[-1][-1:].isalnum() or word and x[0].isalnum()):
+                out.append(" ")
+            if x:
+                out.append(x)
+                word, bare = is_word, False
         while not self.end():
             t = self.t[self.i]
             if t == until:
@@ -941,23 +967,24 @@ class _Latex:
                     out.append(" ")
                 continue
             if t == "{":
-                out.append(self.sequence("}", raw))
-            elif t == "^":
-                out.append(_superscript(self.argument()))
-            elif t == "_":
-                out.append(_subscript(self.argument()))
+                add(self.sequence("}", raw))
+            elif t in "^_":
+                bare = bare or not "".join(out[-1:]).strip()
+                out.append((_superscript if t == "^" else _subscript)(self.argument()))
+                word = len(out[-1]) > 4 and out[-1][0] == "_" and _word(out[-1][1:])        # "sin²φ", but "x_reell λ"
             elif t == "&":
                 out.append(" ")
             elif t == "\\\\":
                 out.append("\n")
             elif t.startswith("\\"):
-                out.append(self.command(t))
+                x = self.command(t)
+                add(x, t[1:].rstrip("*") in _STYLE | FUNCTIONS and _word(x))
             elif t == "'":
-                out.append("′")
+                out.append("'" if raw else "′")
             elif t == "~":                              # fixed space
                 out.append(" ")
             else:
-                out.append(t)
+                add(t)
         return "".join(out)
 
     def command(self, t):
@@ -968,7 +995,7 @@ class _Latex:
                 if not self.end():
                     k = self.take()
                     return _BRACKETS.get(k, _CHARS.get(k[1:], k) if k.startswith("\\") else k)
-            if name == "phantom":
+            if name.endswith("phantom"):
                 self.argument()
             return ""
         if name in ("frac", "dfrac", "tfrac", "cfrac"):
@@ -1006,12 +1033,16 @@ class _Latex:
             return _GREEK[name]
         if name in _CHARS:
             return _CHARS[name]
-        if name in _FUNCTIONS:
+        if name in FUNCTIONS:
             return name + " "
         if name in _EMPTY or t in ("\\,", "\\;", "\\:", "\\>", "\\!", "\\ "):
             return _EMPTY.get(name, _EMPTY.get(t[1:], ""))
+        if t in ('\\"', "\\'", "\\`"):                    # \"u, \"{u}: ü
+            return unicodedata.normalize("NFC", self.argument() + {'"': "\u0308", "'": "\u0301", "`": "\u0300"}[t[1]])
+        if name == "ss":
+            return "ß"
         if len(t) == 2 and not t[1].isalpha():            # \{ \} \% \$ \# \_ \&
-            return t[1]
+            return "‖" if t == "\\|" else t[1]
         if name.startswith("up") and name[2:] in _GREEK:       # \upmu (upgreek): upright
             return _GREEK[name[2:]]
         if name in _WRAPPED:
@@ -1020,9 +1051,18 @@ class _Latex:
         if name in ("overset", "underset", "stackrel"):  # \overset{!}{=}: the character below
             self.argument()
             return self.argument()
-        if name in ("hspace", "vspace", "color", "label", "tag"):
+        if name == "tag":                                # number of the equation: it is printed next to it
+            x = self.argument(raw=True).strip()
+            return f"  {x if x.startswith('(') else f'({x})'}" if x else ""
+        if name in ("hspace", "vspace", "color", "label"):
             self.argument(raw=True)
             return " " if name == "hspace" else ""
+        if name in ("mod", "bmod", "pmod"):
+            return f" (mod {self.argument().strip()})" if name == "pmod" else " mod "
+        if name in ("limsup", "liminf"):
+            return f"lim {name[3:]} "
+        if name == "substack":
+            return _one_line(self.argument())
         if name == "textcolor":
             self.argument(raw=True)
             return self.argument()
@@ -1091,8 +1131,13 @@ class _Latex:
         return "\n".join(lines)
 
 
+def _one_line(x):
+    """Conditions below each other under a sum sign (\\substack, array) would tear the formula apart"""
+    return ", ".join(z.strip() for z in x.split("\n") if z.strip())
+
+
 def _superscript(x):
-    x = x.strip()
+    x = _one_line(x)
     if x.startswith("′"):                               # e^{\prime 2} = e′²
         rest = x.lstrip("′")
         return x[:len(x) - len(rest)] + _superscript(rest)
@@ -1105,9 +1150,9 @@ def _superscript(x):
 
 
 def _subscript(x):
-    x = x.strip()
+    x = _one_line(x)
     y = x.replace(" ", "")
-    if y and all(c in _SUBSCRIPT for c in y):
+    if y and all(c in _SUBSCRIPT for c in y) and not (len(y) > 3 and _word(y)):        # (nobody finds "ᵣₑₑₗₗ" when searching for "reell")
         return "".join(_SUBSCRIPT[c] for c in y)
     if y.isalnum():                                     # "Y_P1" instead of "Y_(P1)"
         return "_" + y
@@ -1128,9 +1173,7 @@ def _bracket(x, word=False):
     """x without brackets if it is a single term (number, letter with superscript/subscript and accent, already in
     brackets; with word also a word such as "Grün"), otherwise in brackets: "√29", "(14x³y²)"."""
     x = x.strip()
-    if not x:
-        return x
-    if _TERM.fullmatch(x) or (word and _word(x)):
+    if len(x) < 2 or _TERM.fullmatch(x) or (word and _word(x)):
         return x
     if x[0] in "([{|" and _encloses(x):
         return x
@@ -1159,7 +1202,7 @@ def _fraction(a, b):
     return f"{a} / {b}" if wide else f"{a}/{b}"
 
 
-_FUNCTION_GAP = re.compile(r"\b(" + "|".join(sorted(_FUNCTIONS, key=len, reverse=True)) + r") (?=[_^⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺ⁿ₀-₉ₐ-ₜ])")
+_FUNCTION_GAP = re.compile(r"\b(" + "|".join(sorted(FUNCTIONS, key=len, reverse=True)) + r") (?=[_^⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺ⁿ₀-₉ₐ-ₜ])")
 
 
 def _spacing(z):
@@ -1173,7 +1216,7 @@ def _spacing(z):
         if c in _RELATION:
             out.append(f" {c} ")
         elif c in "+-" and before and (before[-1].isalnum() or before[-1] in ")]}|′°⃗" or "\u2070" <= before[-1] <= "\u209f"
-                                    or before[-1] in "¹²³ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ"):
+                                    or before[-1] in "¹²³ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻ*⊤♯†" or unicodedata.combining(before[-1])):
             out.append(f" {c} ")
         elif c in ",;" and after and not (before[-1:].isdigit() and after.isdigit()):
             out.append(c + " ")
@@ -1199,7 +1242,7 @@ _NUMBER_SET = re.compile(r"([∈∉⊂⊆⊄]\s*)([NZQRC])(?![A-Za-z0-9_(\u2080-
 
 
 def formula_text(latex):
-    """LaTeX from PP-FormulaNet -> readable lines, e.g. "\\sqrt{5^{2}+2^{2}}=\\sqrt{29}" -> ["√(5² + 2²) = √29"]."""
+    """LaTeX from PP-FormulaNet or GLM-OCR -> readable lines, e.g. "\\sqrt{5^{2}+2^{2}}=\\sqrt{29}" -> ["√(5² + 2²) = √29"]."""
     try:
         raw = _Latex(latex).sequence()
     except (IndexError, RecursionError, KeyError):
@@ -1249,25 +1292,44 @@ _CALCULATION = re.compile(r"(?:[^\W_]|[)\]}|′°⁰-⁹ⁿ₀-₉\u0300-\u036f\
                        r"(?:[^\W_]|[(\[{|√∛∜∑∏∫-])")
 
 
+_GOES_ON = re.compile(r"[=≤≥≈≡⇒⇔] ?[\w(\[{|√∛∜∑∏∫−-]")
+
+
 def _calculation(lines):
-    """A character between two terms ("a = b", "x + 1", "n/2"), not just one term, a list or a character."""
-    return any(_CALCULATION.search(z) for z in lines)
+    """A character between two terms ("a = b", "x + 1", "n/2"), not just one term, a list or a character; or a calculation that goes on ("= α(β³)")."""
+    return any(_CALCULATION.search(z) or _GOES_ON.match(z) for z in lines)
+
+
+_SPELLED = re.compile(r"(\\(?:text\w*|mathrm|mbox|operatorname\*?))\s?\{([^{}\\]*)\}")
+
+
+def whole_words(latex):
+    """PP-FormulaNet and GLM-OCR write words in a formula letter by letter ("\\text{f a l l s}", "\\mathrm{i f~}"; "~" is a gap between words): put them together"""
+    def joined(x):
+        parts = x.split()
+        spelled = len(parts) > 1 and sum(len(p) == 1 for p in parts) >= 0.6 * len(parts) and not re.search("[=<>+]", x)
+        return "".join(parts) if spelled else x
+    return _SPELLED.sub(lambda m: m.group(1) + "{" + "~".join(joined(x) for x in m.group(2).split("~")) + "}", latex)
+
+
+_NOT_CALCULATING = _STYLE | _WRAPPED | _WITHOUT | set(_ACCENT) | set(_EMPTY) | {"operatorname", "mathbb", "ldots", "dots", "cdots", "prime", "circ", "tag"}
 
 
 def text_not_formula(latex):
     """Did the layout detection take text for a formula? PP-FormulaNet then reads it as single letters
     ("D e f i n i t i o n", "W_{a}l_{v}s c l_{n}…")."""
+    latex = re.sub(r"\\begin\s*\{array\}\s*\{[^{}]*\}", " ", latex)        # columns: "{c c c c c}"
     rest = re.sub(r"\\[A-Za-z]+", " ", latex)
     single = re.findall(r"(?<![A-Za-z])[A-Za-z](?![A-Za-z])", rest)
     words = re.findall(r"[A-Za-z]{2,}", rest)
     if re.search(r"(?:(?<![A-Za-z\\])[A-Za-z]\s+){4,}[A-Za-z](?![A-Za-z])", latex):
         return True
-    ops = len(re.findall(r"[=<>+\-]|\\(?:frac|sqrt|cdot|times|leq|geq|neq|approx|sum|int|binom|begin)", latex))
-    if len(single) >= 10 and ops <= 1 and not words:
+    # signs that calculate: also all commands except those for the typeface, accents, brackets and gaps
+    signs = len(re.findall(r"[=<>+\-|]", latex)) + sum(c not in _NOT_CALCULATING for c in re.findall(r"\\([A-Za-z]+)", latex))
+    if len(single) >= 10 and signs <= 1 and not words and not re.search(r"[(_^]", latex):
         return True
-    # letters as subscripts without any comparison sign ("W_{a}l_{v}s c l_{n} … p_{f a d}"): text taken apart
-    relation = re.search(r"[=<>]|\\(?:leq?|geq?|neq?|approx|equiv|to|rightarrow|Rightarrow|Leftrightarrow|in)\b", latex)
-    return not relation and len(re.findall(r"[A-Za-z]_\{?[a-z][a-z ]*\}?", latex)) >= 4
+    # letters as subscripts without such a sign ("W_{a}l_{v}s c l_{n} … p_{f a d}"): text taken apart
+    return not signs and len(re.findall(r"[A-Za-z]_\{?[a-z][a-z ]*\}?", latex)) >= 4
 
 
 # PP-FormulaNet sometimes gets into a loop and repeats a piece up to the length limit ("{a⃗·a⃗ = |a⃗|² · … ·
@@ -1287,6 +1349,7 @@ def choose_formulas(formulas):
     def contains(a, b):
         mx, my = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
         return a[0] <= mx <= a[2] and a[1] <= my <= a[3]
+    formulas = [(whole_words(f[0]), *f[1:]) for f in formulas]
     good = [f for f in formulas if f[0].strip() and not text_not_formula(f[0]) and not formula_loop(f[0])
            and (f[1] >= FORMULA_SURE or _calculation(formula_text(f[0])))]
     out = []
@@ -1436,8 +1499,18 @@ def available():
     return True, ""
 
 
+def glm_available():
+    """Does GLM-OCR read handwriting and formulas (HandwritingService)? Only without PaddlePaddle for the graphics card, where Qwen and PP-FormulaNet read"""
+    return hw_folder() is not None and not vl_available()
+
+
 def formulas_available():
-    """Are the formula models there (bundled or in the PaddleX cache of the computer)?"""
+    """Can formulas be read, by GLM-OCR or by PP-FormulaNet?"""
+    return glm_available() or formula_models()
+
+
+def formula_models():
+    """Are the models of PP-FormulaNet there (bundled or in the PaddleX cache of the computer)?"""
     memory = _models()
     if memory is None:
         memory = Path(os.environ.get("PADDLE_PDX_CACHE_HOME") or Path.home() / ".paddlex")
@@ -1862,6 +1935,11 @@ class HandwritingService(VLService):
     def _ready(self):
         return PaddleService._ready(self)
 
+    def formulas(self, rgb, on_begin=None):
+        """Like PaddleService.formulas, read by GLM-OCR"""
+        msg = self._request("formulas", rgb, (lambda: on_begin(self.WHERE)) if on_begin else None, None)
+        return None if msg is None else [(latex, score, box) for latex, score, box in msg["formulas"]]
+
     def _request(self, *a, **k):
         msg = super()._request(*a, **k)
         if msg and msg.get("fell_back"):
@@ -1997,7 +2075,7 @@ class Readers:
         self.read_images = {}                            # checksum of the image -> lines
         self.read_formulas = {}                    # checksum of the image -> formula regions
         self.with_formulas = False                     # does the first service also read formulas (more memory)?
-        self.with_handwriting = False                 # ... and a model on the processor handwriting (HandwritingService)?
+        self.with_handwriting = False                 # ... or does GLM-OCR read them, and handwriting (HandwritingService)?
         self.vl_service = None                        # PaddleOCR-VL on the graphics card (only from the first request on)
         self.read_vl = {}                         # checksum of the image -> blocks of PaddleOCR-VL
         self.formula_gpu = None                       # formula recognition on the graphics card (formulas_on_gpu)
@@ -2052,7 +2130,7 @@ class Readers:
 
     def max_memory(self):
         """Memory the services use at most (bytes)."""
-        return (2 if self.two else 1) * PADDLE_RESERVE + (FORMULA_RESERVE if self.with_formulas else 0) + (HW_RESERVE if self.with_handwriting else 0)
+        return (2 if self.two else 1) * PADDLE_RESERVE + (FORMULA_RESERVE if self.with_formulas and not self.with_handwriting else 0) + (HW_RESERVE if self.with_handwriting else 0)
 
     def used_memory(self):
         """Memory the running services use right now (bytes)."""
@@ -2163,15 +2241,17 @@ class Readers:
         threading.Thread(target=d._start_ahead, daemon=True).start()
 
     def formulas(self, rgb, on_begin=None):
-        """Like PaddleService.formulas: on the graphics card (formulas_on_gpu), otherwise, or if that fails, always in the first
-        service: only that one loads the formula models (~2 GB of memory each)."""
+        """Like PaddleService.formulas: on the graphics card (formulas_on_gpu) or by GLM-OCR (with_handwriting), otherwise, or if that fails, always
+        in the first service: only that one loads the formula models (~2 GB of memory each)."""
         identity = hashlib.blake2b(rgb.tobytes(), digest_size=16).digest(), rgb.shape
         with self.lock:
             if identity in self.read_formulas:
                 return self.read_formulas[identity]
             gpu = self.formula_gpu
+        if gpu is None and self.with_handwriting:
+            gpu = self._vl_service()
         f = gpu.formulas(rgb, on_begin=on_begin) if gpu is not None else None
-        if f is None:
+        if f is None and formula_models():
             f = self.first.formulas(rgb, on_begin=on_begin)
         if f is not None:
             with self.lock:

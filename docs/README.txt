@@ -27,7 +27,8 @@ Settings
                 Normal: reads thoroughly with Tesseract.
                 Best: also reads scans and images with PaddleOCR and picks the better reading for every word. Much more
                 accurate on tables, charts and difficult originals, about half the speed.
-  Formulas      writes formulas as readable text, e.g. √(5² + 2²) = √29. About 8 seconds per formula.
+  Formulas      writes formulas as readable text, e.g. √(5² + 2²) = √29. About 8 seconds per formula; with GLM-OCR (see Handwriting)
+                a few seconds.
   Handwriting   with "Best", pages that look like handwriting are also read by a model of their own: Qwen on an NVIDIA graphics card
                 with 10 GB or more, otherwise GLM-OCR on the built-in graphics unit or the processor (not quite as accurate),
                 also in tables.
@@ -40,7 +41,7 @@ Modules
   Choose PaddleOCR (@PADDLEOCR_MB@), formulas (@FORMULAS_MB@) and handwriting (Qwen 10 GB or GLM-OCR 1.6 GB)
   during setup, or download them later in the settings under "Modules". That page also shows how much space they use and lets you
   remove them again. An interrupted download continues the next time you start the program. The portable ZIP already contains
-  PaddleOCR and formulas.
+  PaddleOCR and formulas. GLM-OCR also reads formulas; with it, you do not need the module for them.
 
 
 Updates

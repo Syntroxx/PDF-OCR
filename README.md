@@ -14,7 +14,7 @@ the text. The pages look the same as before.
 - **Easy to check:** the window shows every page with the recognized words and their text.
 - **Formulas** become readable text such as `√(5² + 2²) = √29`.
 - **Handwriting** on any PC, also in tables (optional): the Qwen vision model on an NVIDIA graphics card, otherwise the smaller
-  GLM-OCR.
+  GLM-OCR, which then also reads the formulas.
 - User interface in English and German.
 
 ## Install
@@ -45,6 +45,9 @@ scans. Every word counts, including numbers and formulas.
 | The same pages, GLM-OCR | 63 % |
 
 Numbers for accuracy "Best".
+
+Formulas are counted by character: of 489 formulas on 57 pages of books, exams, papers and slides, 93 % of the characters are right with GLM-OCR and
+92 % with the formula module (PP-FormulaNet). GLM-OCR reads 48 % of these formulas without a single mistake, the formula module 39 %.
 
 ## Command line
 

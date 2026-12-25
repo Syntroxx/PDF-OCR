@@ -63,7 +63,7 @@ DE = {
     "Handwriting recognition with Qwen": "Handschrifterkennung mit Qwen",
     "Reads handwriting on the NVIDIA graphics card. Needs PaddleOCR.": "Liest Handschrift auf der NVIDIA-Grafikkarte. Braucht PaddleOCR.",
     "Handwriting recognition with GLM-OCR": "Handschrifterkennung mit GLM-OCR",
-    "Reads handwriting even without an NVIDIA graphics card. Needs PaddleOCR.": "Liest Handschrift auch ohne NVIDIA-Grafikkarte. Braucht PaddleOCR.",
+    "Reads handwriting and formulas even without an NVIDIA graphics card. Needs PaddleOCR.": "Liest Handschrift und Formeln auch ohne NVIDIA-Grafikkarte. Braucht PaddleOCR.",
     "Download": "Laden",
     "installed": "geladen",
     "installed, uses {amount}": "geladen, belegt {amount}",
@@ -85,6 +85,7 @@ DE = {
     "Handwriting is read by Qwen on the graphics card.": "Handschrift liest dabei Qwen auf der Grafikkarte.",
     "Handwriting is read by GLM-OCR.": "Handschrift liest dabei GLM-OCR.",
     "runs on the graphics unit": "rechnet auf der Grafikeinheit",
+    "not needed, GLM-OCR reads the formulas": "nicht mehr nötig, GLM-OCR liest die Formeln",
     "runs on the processor": "rechnet auf dem Prozessor",
     # ---- Downloads
     "First downloads PaddleOCR ({amount}).": "Lädt zuerst PaddleOCR ({amount}).",
@@ -117,6 +118,8 @@ DE = {
     "“Best” reads scans, tables and difficult originals much more accurately but takes about twice as long.":
         "„Maximal“ liest Scans, Tabellen und schwierige Vorlagen deutlich genauer, braucht aber etwa doppelt so lange.",
     "“Best” is not set up: {reason}": "„Maximal“ ist nicht eingerichtet: {reason}",
+    "Writes formulas as readable text, e.g. √(5² + 2²) = √29. GLM-OCR takes a few seconds per formula.":
+        "Schreibt Formeln als lesbaren Text, z. B. √(5² + 2²) = √29. GLM-OCR braucht dafür wenige Sekunden je Formel.",
     "Writes formulas as readable text, e.g. √(5² + 2²) = √29. About 8 seconds per formula, much faster with a graphics card.":
         "Schreibt Formeln als lesbaren Text, z. B. √(5² + 2²) = √29. Rund 8 Sekunden je Formel, mit Grafikkarte viel schneller.",
     "Pages that look like handwriting are also read by the GLM-OCR model, in ten seconds to two minutes per page depending on the computer.":
@@ -382,8 +385,8 @@ DE = {
     "Note: Qwen does not start ({error}).": "Hinweis: Qwen startet nicht ({error}).",
     "Note: The graphics unit failed; the processor now reads the handwriting.":
         "Hinweis: Die Grafikeinheit ist ausgefallen, Handschrift liest jetzt der Prozessor.",
-    "Note: Not enough free memory for handwriting (free: {free} GB, needed: about {gb} GB). Reading without GLM-OCR; closing other programs helps.":
-        "Hinweis: Zu wenig freier Arbeitsspeicher für die Handschrift (frei: {free} GB, nötig etwa {gb} GB). Gelesen wird ohne GLM-OCR; andere Programme zu schließen hilft.",
+    "Note: Not enough free memory for GLM-OCR (free: {free} GB, needed: about {gb} GB). Reading without it; closing other programs helps.":
+        "Hinweis: Zu wenig freier Arbeitsspeicher für GLM-OCR (frei: {free} GB, nötig etwa {gb} GB). Gelesen wird ohne GLM-OCR; andere Programme zu schließen hilft.",
     "Note: The handwriting model does not start ({error}). Handwriting is read without it.":
         "Hinweis: Das Handschrift-Modell startet nicht ({error}). Handschrift liest das Programm ohne es.",
     "Note: The handwriting model failed ({error}), all further pages are read without it.":

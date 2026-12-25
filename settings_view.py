@@ -27,7 +27,7 @@ LANGUAGE_CHOICE = (("auto", "Same as Windows"), ("de", "Deutsch"), ("en", "Engli
 MODULE_CHOICE = (("paddleocr", "PaddleOCR", "Reads scans and images with accuracy “Best”."),
                ("formulas", "Formula recognition", "Writes formulas as readable text. Needs PaddleOCR."),
                ("vl", "Handwriting recognition with Qwen", "Reads handwriting on the NVIDIA graphics card. Needs PaddleOCR."),
-               ("hw", "Handwriting recognition with GLM-OCR", "Reads handwriting even without an NVIDIA graphics card. Needs PaddleOCR."))
+               ("hw", "Handwriting recognition with GLM-OCR", "Reads handwriting and formulas even without an NVIDIA graphics card. Needs PaddleOCR."))
 
 
 def accuracy_choice(app):
@@ -104,7 +104,9 @@ class SettingsView(tk.Frame):
                     lambda p: ui.Dropdown(p, accuracy_choice(a), a.var_accuracy, command=a.accuracy_chosen, min_width=150), state="paddleocr" in a.missing)
         # Formulas and handwriting only exist with "Best"; if the module is missing, its switch downloads it
         for name, var, there, text in (
-                ("formulas", a.var_formulas, a.formulas_ok, T("Writes formulas as readable text, e.g. √(5² + 2²) = √29. About 8 seconds per formula, "
+                ("formulas", a.var_formulas, a.formulas_ok, T("Writes formulas as readable text, e.g. √(5² + 2²) = √29. GLM-OCR takes a few seconds "
+                                                              "per formula.") if a.glm_formulas else
+                                                            T("Writes formulas as readable text, e.g. √(5² + 2²) = √29. About 8 seconds per formula, "
                                                               "much faster with a graphics card.")),
                 ("vl", a.var_vl, a.writer == "Qwen", T("Pages that look like handwriting are also read by the Qwen model on the NVIDIA graphics card, "
                                                        "20 to 40 seconds per page. Formulas and PaddleOCR then run there too.")),
