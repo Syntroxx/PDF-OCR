@@ -1,3 +1,7 @@
+# Your own words: one word per line (technical terms, names or abbreviations from your documents, for example).
+# The recognition takes them for valid words: similar words read with uncertainty can be corrected to them, and they
+# themselves are not "corrected". Lines with # are comments.
+#
 # Eigene Wörter: ein Wort je Zeile (z.B. Fachbegriffe, Namen, Abkürzungen aus Ihren Dokumenten).
 # Sie gelten bei der Texterkennung als gültige Wörter: Unsicher gelesene ähnliche Wörter können zu ihnen korrigiert
 # werden, und sie selbst werden nicht "korrigiert". Zeilen mit # sind Kommentare.

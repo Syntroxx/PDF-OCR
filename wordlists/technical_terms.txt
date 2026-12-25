@@ -1,6 +1,6 @@
-# Fachwörterbuch (Vermessung, Kataster, Fernerkundung, Geoinformatik, Bildverarbeitung): Begriffe, die die allgemeinen Wortlisten nicht
-# kennen. Sie gelten als gültige Wörter – unsicher gelesene ähnliche Wörter können zu ihnen korrigiert werden.
-# Eigene Begriffe bitte nicht hier, sondern in eigene_woerter.txt eintragen (wird bei Updates nicht ersetzt).
+# Technical terms (surveying, land register, remote sensing, geoinformatics, image processing): German terms that the general word lists do not
+# know. They count as valid words, and similar words read with uncertainty can be corrected to them.
+# Please do not add your own terms here but in own_words.txt (it is not replaced by updates).
 Erdbeobachtung
 Orthobild
 Orthomosaik

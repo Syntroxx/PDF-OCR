@@ -65,9 +65,9 @@ On Windows with Python 3.12 (64-bit):
 
 This is also how [GitHub Actions](.github/workflows/build.yml) builds both files for every new version. PaddleOCR and its models rarely
 change, so the build takes them from an earlier release and verifies their checksums. To put them together yourself, run
-`paddle_einrichten.cmd`, read one file with accuracy "Best" so that PaddleOCR downloads its models, and build without `--download-parts`.
+`setup_paddle.cmd`, read one file with accuracy "Best" so that PaddleOCR downloads its models, and build without `--download-parts`.
 
-The code and its comments are in German. Texts of the user interface are translated in `texte_en.py`.
+Texts of the user interface are in English in the code; `texts_de.py` contains the German ones.
 
 ## Code signing policy
 

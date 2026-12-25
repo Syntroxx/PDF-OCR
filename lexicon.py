@@ -1,7 +1,7 @@
-"""Wörterbuch-Prüfung und Umlaut-Korrektur für OCR-Ergebnisse.
+"""Dictionary check and umlaut correction for OCR results.
 
-Die Wortlisten stammen aus den Tesseract-Sprachmodellen (deu/eng, extrahiert mit dawg2wordlist).
-Deutsche Komposita ("Solidaritätszuschlag") werden aus bekannten Teilwörtern zusammengesetzt erkannt.
+The word lists come from the Tesseract language models (deu/eng, extracted with dawg2wordlist).
+German compounds ("Solidaritätszuschlag") are recognized by putting them together from known words.
 """
 
 import functools
@@ -14,46 +14,46 @@ from pathlib import Path
 _APP_DIR = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 WORDLIST_DIR = _APP_DIR / "wordlists"
 EDGE_PUNCT = ".,;:!?()[]{}\"'„“”‚‘’«»-–—/*·"
-FUGEN = ("", "s", "es", "n", "en", "-")
-# Kurze Hauptwörter, die eine Zusammensetzung beenden dürfen ("Katasteramt", "Kulturart"). Nur diese: die Wortlisten führen
-# auch "Hat" und "Und" großgeschrieben (Satzanfang), und "Karteund" soll kein Wort sein
-KURZE_NOMEN = frozenset("Amt Art Bad Bau Eis Erz Gas Gut Hof Lot Mal Maß Ort Rad Rat See Tag Tal Tor Typ Weg Zug".split())
+LINKS = ("", "s", "es", "n", "en", "-")
+# Short nouns that may end a compound ("Katasteramt", "Kulturart"). Only these: the word lists also contain
+# "Hat" and "Und" with a capital (start of a sentence), and "Karteund" should not be a word
+SHORT_NOUNS = frozenset("Amt Art Bad Bau Eis Erz Gas Gut Hof Lot Mal Maß Ort Rad Rat See Tag Tal Tor Typ Weg Zug".split())
 
 NUMBER_RE = re.compile(
     r"^[+-]?("
     r"\d{1,3}(\.\d{3})+(,\d+)?"      # 12.345,67
     r"|\d+(,\d+)?"                   # 1234,5
     r"|\d+(\.\d+)?"                  # 12.5
-    r"|\d{1,2}\.\d{1,2}\.(\d{2}|\d{4})"  # Datum
-    r"|\d{1,2}:\d{2}(:\d{2})?"       # Uhrzeit
+    r"|\d{1,2}\.\d{1,2}\.(\d{2}|\d{4})"  # date
+    r"|\d{1,2}:\d{2}(:\d{2})?"       # time
     r")(%|€|°|°C)?$")
 
-# Weitere typische Verwechslungen – nur bei unsicher gelesenen Wörtern angewendet,
-# damit unbekannte Namen nicht "korrigiert" werden.
+# More typical confusions, only applied to words that were read with little confidence,
+# so that unknown names do not get "corrected".
 GENERAL_CONFUSIONS = [("n", "ri"), ("ri", "n"), ("i", "l"), ("l", "i"), ("I", "l"), ("a", "o"), ("o", "a"),
                       ("rn", "m"), ("m", "rn"), ("c", "e"), ("e", "c"), ("!", "l"), ("|", "l"), ("1", "l"),
                       ("t", "l"), ("l", "t"), ("f", "t"), ("f", "l"), ("i", "t"), ("h", "b"), ("b", "h"), ("0", "o"),
                       ("u", "n"), ("n", "u"), ("a", "g"), ("q", "g"), ("l", "I"), ("ii", "n")]
-# Seltenere Verwechslungen: nur, wenn die obigen nichts ergeben (sonst würden aus eindeutigen Fällen
-# mehrdeutige, z.B. "arün" -> "grün" oder "arun")
+# Rarer confusions: only if the ones above give no result (otherwise clear cases would become
+# ambiguous, such as "arün" -> "grün" or "arun")
 RARE_CONFUSIONS = [("/", "l"), ("in", "m"), ("m", "in"), ("t", "f"), ("/", "")]
-# Störpunkte über Vokalen werden als Umlaut gelesen ("Kündennummer") – auch bei hoher Konfidenz, aber nur
-# mit deutschem Ergebnis (sonst "vulgär" -> "vulgar")
+# Specks above vowels are read as umlauts ("Kündennummer"), even with high confidence, but only
+# with a German result (otherwise "vulgär" -> "vulgar")
 SPECK_SUBS = [("ä", "a"), ("ö", "o"), ("ü", "u"), ("Ä", "A"), ("Ö", "O"), ("Ü", "U")]
 
-# Typische Tesseract-Verwechslungen bei Umlauten und ß: (gelesen, richtig)
+# Typical confusions of Tesseract with umlauts and ß: (read, correct)
 CONFUSIONS = [("a", "ä"), ("o", "ö"), ("u", "ü"), ("A", "Ä"), ("O", "Ö"), ("U", "Ü"),
               ("B", "ß"), ("ii", "ü"), ("ii", "ä"), ("i", "ä"), ("ia", "ä"), ("d", "ä"),
               ("é", "ä"), ("á", "ä"), ("6", "ö"), ("R", "ß"), ("f", "ß"), ("fi", "ü"), ("li", "ü"),
               ("ti", "ü"), ("tt", "ü")]
-# Reine Vokal->Umlaut-Ersetzungen erzeugen aus gültig aussehenden Wörtern leicht andere gültige
-# Formen ("zugegangen" -> "zuge|gängen"); sie zählen nur bei echten Wörterbuch-Treffern.
+# Pure vowel -> umlaut replacements easily turn words that look valid into other valid
+# forms ("zugegangen" -> "zuge|gängen"); they only count for real dictionary hits.
 VOWEL_SUBS = {("a", "ä"), ("o", "ö"), ("u", "ü"), ("A", "Ä"), ("O", "Ö"), ("U", "Ü")}
 UMLAUT_SUBS = set(CONFUSIONS)
 
 
-# Umlautlose Schreibungen, die in den Tesseract-Wortlisten stehen, aber im Deutschen praktisch
-# nur als OCR-/Tippfehler vorkommen. Sie gelten als ungültig und werden korrigiert.
+# Spellings without umlauts that are in the Tesseract word lists but in German practically only
+# occur as OCR or typing errors. They count as invalid and are corrected.
 TRANSLIT = {
     "fur": "für", "uber": "über", "konnen": "können", "mussen": "müssen", "durfen": "dürfen",
     "moglich": "möglich", "moglichst": "möglichst", "moglichkeit": "möglichkeit", "moglichkeiten": "möglichkeiten",
@@ -74,13 +74,13 @@ TRANSLIT = {
 }
 TRANSLIT = {k: v for k, v in TRANSLIT.items() if v}
 
-# Typische OCR-Fehlformen, die (wegen ihrer Herkunft aus Web-Texten) in den Wortlisten stehen
+# Typical OCR errors that are in the word lists because those come from web texts
 OCR_JUNK = {"dcr", "dic", "cin", "cine", "cinen", "cinem", "ciner", "uud", "rnit", "rnan", "ieh", "iur",
             "tlie", "aud", "dafs", "eiue", "uiit", "ncben", "wcrden", "wcnn", "dcn", "dcm", "dcs", "sicb"}
 
 
 def _plausible(w):
-    """Filtert Wortlisten-Einträge, die selbst OCR-Fehler sind (z.B. 'Priifung', 'uiid')."""
+    """Filters out entries of the word lists that are OCR errors themselves (such as 'Priifung', 'uiid')."""
     lw = w.lower()
     if lw in OCR_JUNK:
         return False
@@ -89,18 +89,18 @@ def _plausible(w):
     return True
 
 
-_listen = None
-_listen_sperre = threading.Lock()
+_words = None
+_words_lock = threading.Lock()
 
 
 def _lists():
-    """(deutsche, englische Wörter) – einmal geladen, auch wenn mehrere Seiten sie gleichzeitig zum ersten Mal brauchen."""
-    global _listen
-    if _listen is None:
-        with _listen_sperre:
-            if _listen is None:
-                _listen = _load_lists()
-    return _listen
+    """(German, English words), loaded once, even if several pages need them for the first time at the same moment."""
+    global _words
+    if _words is None:
+        with _words_lock:
+            if _words is None:
+                _words = _load_lists()
+    return _words
 
 
 def _load_lists():
@@ -110,18 +110,19 @@ def _load_lists():
             return frozenset()
         return frozenset(w for w in (x.strip() for x in p.read_text(encoding="utf-8-sig").splitlines())
                          if w and not w.startswith("#") and _plausible(w))
-    # Fachwörterbuch (Fernerkundung, Geoinformatik, Bildverarbeitung) und eigene Wörter des Nutzers zählen wie
-    # deutsche Wörter
-    return load("deu.word.txt") | load("fachwoerter.txt") | load("eigene_woerter.txt"), load("eng.word.txt")
+    # The technical terms (remote sensing, geoinformatics, image processing) and the user's own words count as
+    # German words (eigene_woerter.txt: name of the second list up to version 2.6)
+    return (load("deu.word.txt") | load("technical_terms.txt") | load("own_words.txt") | load("eigene_woerter.txt"),
+            load("eng.word.txt"))
 
 
 def available():
     return bool(_lists()[0])
 
 
-def hauptliste():
-    """Pfad der deutschen Wortliste. Fehlt sie, gilt kein Wort mehr als gültig: Die Erkennung läuft, liest aber
-    spürbar schlechter (5 Folien: 480 statt 569 Wörter) – das muss auffallen."""
+def main_list():
+    """Path of the German word list. Without it no word counts as valid any more: recognition runs but reads
+    noticeably worse (5 slides: 480 instead of 569 words), and that has to be noticed."""
     return WORDLIST_DIR / "deu.word.txt"
 
 
@@ -137,8 +138,8 @@ def _in_dict(w, german_only=False):
 
 
 def _compound_tail(right):
-    """Letzter Teil eines Kompositums: ein Substantiv (im Wörterbuch großgeschrieben) oder ein
-    längeres Wort (z.B. "freundlich"). Kurze kleingeschriebene Einträge sind oft Wortlisten-Müll ("tert")."""
+    """Last part of a compound: a noun (with a capital in the dictionary) or a longer word (such as "freundlich").
+    Short entries in lower case are often rubbish in the word list ("tert")."""
     deu = _lists()[0]
     cap = right[0].upper() + right[1:].lower() if not right.isupper() else right.capitalize()
     if cap.lower() in TRANSLIT or right.lower() in TRANSLIT:
@@ -146,10 +147,10 @@ def _compound_tail(right):
     return cap in deu or (len(right) >= 6 and right.lower() in deu)
 
 
-def _kopf(left):
-    """Erster Teil eines Kompositums: großgeschrieben im Wörterbuch (Substantiv) oder ab 5 Buchstaben. Kurze nur
-    kleingeschriebene Einträge sind oft Abkürzungen und Silben der Wortliste ("ausw", "abge", "nung", "beit") –
-    mit ihnen galt "Auswerlemethoden" ("ausw" + "Erle" + "methoden") als Wort, "Auswertemethoden" aber nicht."""
+def _compound_head(left):
+    """First part of a compound: with a capital in the dictionary (noun) or at least 5 letters long. Short entries that only exist in
+    lower case are often abbreviations and syllables ("ausw", "abge", "nung", "beit"); with them "Auswerlemethoden"
+    ("ausw" + "Erle" + "methoden") counted as a word, but "Auswertemethoden" did not."""
     if not _in_dict(left, german_only=True):
         return False
     return len(left) >= 5 or (left[0].upper() + left[1:].lower()) in _lists()[0]
@@ -157,23 +158,23 @@ def _kopf(left):
 
 @functools.lru_cache(maxsize=200_000)
 def _compound(w, depth=0):
-    """True, wenn w aus deutschen Wörterbuch-Wörtern (je >= 4 Buchstaben) mit Fugenelement besteht."""
+    """True if w consists of German dictionary words (>= 4 letters each) with linking letters."""
     if depth > 2 or len(w) < 8:
         return False
     for i in range(4, len(w) - 2):
-        if not _kopf(w[:i]):
+        if not _compound_head(w[:i]):
             continue
-        for fuge in FUGEN:
-            if not w[i:].startswith(fuge):
+        for link in LINKS:
+            if not w[i:].startswith(link):
                 continue
-            right = w[i + len(fuge):]
+            right = w[i + len(link):]
             if len(right) < 3 or (len(right) == 3 and (right[0].upper() + right[1:].lower()) not in
-                                  (KURZE_NOMEN if not fuge else _lists()[0])):
-                continue   # 3 Buchstaben nur als Substantiv (Weg, Tag, Amt …)
-            if fuge != "-" and right[0].isupper() and not w.isupper():
-                continue   # "AmtsgerichtDamen" ist kein Kompositum
+                                  (SHORT_NOUNS if not link else _lists()[0])):
+                continue   # 3 letters only as a noun (Weg, Tag, Amt …)
+            if link != "-" and right[0].isupper() and not w.isupper():
+                continue   # "AmtsgerichtDamen" is not a compound
             if not w.isupper() and any(c.isupper() for c in right[1:]):
-                continue   # Großbuchstabe mitten im Teilwort
+                continue   # capital in the middle of a part
             if _compound_tail(right) or _compound(right[0].upper() + right[1:], depth + 1):
                 return True
     return False
@@ -185,7 +186,7 @@ def core_of(token):
 
 @functools.lru_cache(maxsize=200_000)
 def is_valid(token):
-    """Gültiges Wort/Zahl? Leere Kerne (reine Satzzeichen) gelten als ungültig."""
+    """Valid word or number? An empty core (just punctuation) counts as invalid."""
     core = core_of(token)
     if not core:
         return False
@@ -198,8 +199,8 @@ def is_valid(token):
     if _in_dict(core):
         return True
     if core[:2] in ("un", "Un") and len(core) >= 7 and _in_dict(core[2:].lower(), german_only=True):
-        return True      # Verneinung: "unversiegelte", "Unwichtig"
-    if "-" in core:  # Bindestrich-Komposita: alle Teile gültig
+        return True      # negation: "unversiegelte", "Unwichtig"
+    if "-" in core:  # compounds with a hyphen: all parts valid
         parts = [p for p in core.split("-") if p]
         short = lambda p: len(p) <= 2 and p.isalnum() and p[0].isupper()   # B-Methode, E-Mail, A4-Blatt
         return (len(parts) > 1 and all(_in_dict(p) or _compound(p) or short(p) for p in parts)
@@ -208,51 +209,51 @@ def is_valid(token):
 
 
 def in_dictionary(token):
-    """Steht das Wort selbst im Wörterbuch (ohne Zusammensetzung aus Teilwörtern)?"""
+    """Is the word itself in the dictionary (without being put together from parts)?"""
     core = core_of(token)
     return bool(core) and _in_dict(core)
 
 
 def is_german(token):
-    """Steht das Wort im deutschen Wörterbuch (oder ist ein deutsches Kompositum)?"""
+    """Is the word in the German dictionary (or a German compound)?"""
     core = core_of(token)
     return bool(core) and (_in_dict(core, german_only=True) or _compound(core))
 
 
 def is_english(token):
-    """Steht das Wort nur im englischen, nicht im deutschen Wörterbuch?"""
+    """Is the word only in the English dictionary and not in the German one?"""
     core = core_of(token)
     return bool(core) and _lookup(core, _lists()[1]) and not is_german(core)
 
 
-# Häufige Funktionswörter: Sie entscheiden, ob eine Seite englisch ist. Die Wortlisten taugen dafür nicht – viele englische
-# Wörter gelten dort auch als deutsch ("and", "the", "your" über Zusammensetzungen oder Lehnwörter).
-_FUNK_EN = frozenset("the and of to is are for with that this you your be it an or by from at which what have has can will "
+# Frequent function words: they decide whether a page is English. The word lists are no use for this: many English
+# words also count as German there ("and", "the", "your" through compounds or loanwords).
+_FUNCTION_EN = frozenset("the and of to is are for with that this you your be it an or by from at which what have has can will "
                      "not".split())
-_FUNK_DE = frozenset("der die das und ist sind mit für von zu den dem des ein eine einer nicht auf im es sich auch als wird "
+_FUNCTION_DE = frozenset("der die das und ist sind mit für von zu den dem des ein eine einer nicht auf im es sich auch als wird "
                      "werden oder bei nach".split())
-_ICH_EN = re.compile(r"[l|!1]['’](d|m|ve|ll)")      # "l’d", "|'m" -> "I’d", "I'm" (Tesseract deu liest das englische I als l/|)
+_ENGLISH_I = re.compile(r"[l|!1]['’](d|m|ve|ll)")      # "l’d", "|'m" -> "I’d", "I'm" (Tesseract deu reads the English I as l or |)
 
 
-def englische_seite(texts):
-    """Überwiegend englischer Text (Wörter einer Seite)? Mindestens 8 englische Funktionswörter und mehr als doppelt so viele
-    wie deutsche."""
+def english_page(texts):
+    """Mostly English text (words of a page)? At least 8 English function words and more than twice as many as German
+    ones."""
     en = de = 0
     for t in texts:
         c = core_of(t).lower()
-        en += c in _FUNK_EN
-        de += c in _FUNK_DE
+        en += c in _FUNCTION_EN
+        de += c in _FUNCTION_DE
     return en >= 8 and en > 2 * de
 
 
 def correct(token, conf=100.0, max_subs=2, english=False):
-    """Korrigiert Lesefehler, wenn das Wort ungültig ist, aber genau eine Variante mit wenigen
-    typischen Ersetzungen ein gültiges Wort ergibt. Umlaut/ß-Fehler immer (Tesseract ist sich
-    dabei oft fälschlich sicher), andere Verwechslungen nur bei unsicher gelesenen Wörtern.
-    english: Seite ist überwiegend englisch (englische_seite) – dann bleiben englische Wörter wie "fur" unverändert, Umlaute und ß
-    werden nie eingesetzt ("Uber" bleibt), und "l’d", "|'m" … werden wieder "I’d", "I'm" (Tesseract deu liest das englische I in
-    serifenloser Schrift als l oder |). Ein allein stehendes "|" bleibt: Es ist ebenso oft eine Tabellenlinie."""
-    if english and _ICH_EN.fullmatch(token):
+    """Corrects reading errors if the word is invalid but exactly one variant with a few typical replacements
+    gives a valid word. Umlaut and ß errors always (Tesseract is often wrongly sure about them), other
+    confusions only in words that were read with little confidence.
+    english: the page is mostly English (english_page); then English words such as "fur" stay as they are, umlauts and ß
+    are never put in ("Uber" stays), and "l’d", "|'m" … become "I’d", "I'm" again (Tesseract deu reads the English I in
+    sans-serif type as l or |). A "|" on its own stays: it is just as often a line of a table."""
+    if english and _ENGLISH_I.fullmatch(token):
         return "I" + token[1:]
     if conf < 90 and token[-1:] in "!|" and len(token) > 3 and token[:-1].isalpha():
         token = token[:-1] + "l"          # "Zahlungszie!" -> "Zahlungsziel"
@@ -262,14 +263,14 @@ def correct(token, conf=100.0, max_subs=2, english=False):
     pre = token[:len(token) - len(token.lstrip(EDGE_PUNCT))]
     post = token[len(token.rstrip(EDGE_PUNCT)):]
     if english and _lookup(core, _lists()[1]):
-        return token                      # "fur", "uber" … sind auf englischen Seiten richtig
+        return token                      # "fur", "uber" … are correct on English pages
     t = None if english else TRANSLIT.get(core.lower())
     if t:
         fixed = t.upper() if core.isupper() else (t[0].upper() + t[1:] if core[0].isupper() else t)
         return pre + fixed + post
-    # Allgemeine Verwechslungen nur bei unsicher gelesenen Wörtern; bei längeren Wörtern auch bis 95 %
-    # Konfidenz (Tesseract ist sich bei "Protokall" oder "Kalibnerung" oft fälschlich sicher), dann aber
-    # nur eine einzige Ersetzung
+    # General confusions only in words read with little confidence; in longer words also up to 95 %
+    # confidence (Tesseract is often wrongly sure about "Protokall" or "Kalibnerung"), but then only
+    # a single replacement
     general = conf < 90 or (conf < 95 and len(core) >= 7)
     tiers = [CONFUSIONS + (GENERAL_CONFUSIONS if general else []),
              CONFUSIONS + (GENERAL_CONFUSIONS + RARE_CONFUSIONS if general else []) + SPECK_SUBS]
@@ -283,8 +284,8 @@ def correct(token, conf=100.0, max_subs=2, english=False):
 
 
 def _search(core, subs, conf, max_subs):
-    """Sucht genau eine gültige Lesart mit wenigen Ersetzungen. -> Wort, "" (mehrdeutig) oder None."""
-    sites = []  # (position, länge, ersatz)
+    """Looks for exactly one valid reading with a few replacements. -> word, "" (ambiguous) or None."""
+    sites = []  # (position, length, replacement)
     for src, dst in subs:
         start = core.find(src)
         while start != -1:
@@ -296,9 +297,9 @@ def _search(core, subs, conf, max_subs):
         for combo in itertools.combinations(sites, n):
             spans = sorted(combo)
             if any(a[0] + a[1] > b[0] for a, b in zip(spans, spans[1:])):
-                continue  # überlappende Ersetzungen
+                continue  # overlapping replacements
             if any(dst == "ß" and (pos == 0 or not core[pos - 1].isalpha()) for pos, ln, dst in spans):
-                continue  # kein Wort beginnt mit ß
+                continue  # no word begins with ß
             cand, last = [], 0
             for pos, ln, dst in spans:
                 cand.append(core[last:pos])
@@ -310,24 +311,24 @@ def _search(core, subs, conf, max_subs):
                 continue
             used = [(core[pos:pos + ln], dst) for pos, ln, dst in spans]
             if ("/", "") in used and not _in_dict(cand):
-                continue  # Schrägstrich zwischen zwei Wörtern ("said/mentioned", "MIDDLE/MAIN"), kein Lesefehler
+                continue  # slash between two words ("said/mentioned", "MIDDLE/MAIN"), not a reading error
             if any(u in speck for u in used) and (n > 1 or not is_german(cand)):
-                continue  # Umlaut-Pünktchen: nur einzeln und nur mit deutschem Ergebnis
+                continue  # umlaut dots: only one at a time and only with a German result
             umlaut_only = all(u in UMLAUT_SUBS for u in used)
             vowel_only = all(u in VOWEL_SUBS for u in used)
             if not umlaut_only and conf >= 90 and n > 1:
-                continue  # sicher gelesen: höchstens eine allgemeine Ersetzung
+                continue  # read with confidence: at most one general replacement
             if not _in_dict(cand) and "-" not in cand:
-                # nur als Kompositum gültig: bei mehreren Ersetzungen zu unsicher ("postalische" ->
-                # "pastatische"); eine einzige Ersetzung mitten in einem langen Wort ist dagegen eindeutig
-                # genug ("Arbeitsiosenversicherung" -> "Arbeitslosenversicherung") – aber nicht in der
-                # Endung, wo gebeugte Formen fehlen ("Unversiegelte" bleibt)
+                # only valid as a compound: too uncertain with several replacements ("postalische" ->
+                # "pastatische"); a single replacement in the middle of a long word is clear enough, however
+                # ("Arbeitsiosenversicherung" -> "Arbeitslosenversicherung"), but not in the
+                # ending, where inflected forms are missing ("Unversiegelte" stays)
                 long_single = n == 1 and len(core) >= 10 and spans[0][0] + spans[0][1] <= len(core) - 3
                 if vowel_only or (not umlaut_only and not long_single):
                     continue
             found.add(cand)
         if len(found) == 1:
             return found.pop()
-        if found:  # mehrdeutig -> lieber nichts ändern
+        if found:  # ambiguous -> rather change nothing
             return ""
     return None

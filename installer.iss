@@ -1,10 +1,12 @@
-﻿; Installer für PDF-OCR (Inno Setup 7). Wird von build_portable.py übersetzt, mit
-;   Version, Quelle (fertiger Programmordner), Ziel (Ausgabeordner), Pfad (längster Pfad im Programmordner) und je Teil Url, Groesse, Sha
-; Installiert für den angemeldeten Benutzer, ohne Administratorrechte. PaddleOCR und die Formelmodelle lädt der Installer selbst; die Handschrift-
-; Erkennung (10 GB) lädt danach das Programm, weil es einen unterbrochenen Download fortsetzen kann (erststart.json, pdf_ocr.py).
+﻿; Installer for PDF-OCR (Inno Setup 7). Compiled by build_portable.py with
+;   Version, Source (finished program folder), Output (folder), LongestPath (in the program folder) and for each part Url, Size, Sha, MB
+; Installs for the current user, without administrator rights. The installer itself downloads PaddleOCR and the formula models; the program
+; downloads the handwriting recognition (10 GB) afterwards, because it can continue an interrupted download (first_start.json, pdf_ocr.py).
+; The names of the components and of the parameters /WARTE and /NEUSTART stay German: Windows remembers the first for updates, and the program
+; up to version 2.6 starts the installer with the others.
 
 #define Name "PDF-OCR"
-#define Seite "https://github.com/Syntroxx/PDF-OCR"
+#define Website "https://github.com/Syntroxx/PDF-OCR"
 
 [Setup]
 AppId={{F58C22F7-E70F-4285-800F-0A16B676EB93}
@@ -12,9 +14,9 @@ AppName={#Name}
 AppVersion={#Version}
 AppVerName={#Name} {#Version}
 AppPublisher=Syntroxx
-AppPublisherURL={#Seite}
-AppSupportURL={#Seite}/issues
-AppUpdatesURL={#Seite}/releases/latest
+AppPublisherURL={#Website}
+AppSupportURL={#Website}/issues
+AppUpdatesURL={#Website}/releases/latest
 VersionInfoVersion={#Version}
 DefaultDirName={autopf}\{#Name}
 PrivilegesRequired=lowest
@@ -26,11 +28,11 @@ DisableProgramGroupPage=yes
 ShowLanguageDialog=yes
 AlwaysShowComponentsList=yes
 WizardStyle=modern dynamic
-SetupIconFile={#Quelle}\pdf-ocr.ico
-WizardSmallImageFile={#Bild}
-WizardSmallImageFileDynamicDark={#Bild}
+SetupIconFile={#Source}\pdf-ocr.ico
+WizardSmallImageFile={#Image}
+WizardSmallImageFileDynamicDark={#Image}
 UninstallDisplayIcon={app}\{#Name}.exe
-OutputDir={#Ziel}
+OutputDir={#Output}
 OutputBaseFilename={#Name}_Setup
 Compression=lzma2/max
 SolidCompression=yes
@@ -41,47 +43,52 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "de"; MessagesFile: "compiler:Languages\German.isl"
 
 [CustomMessages]
-en.Programm=PDF-OCR with text recognition by Tesseract
-de.Programm=PDF-OCR mit der Texterkennung Tesseract
-en.Folien=Best accuracy: PaddleOCR for scans, tables and images (downloads {#FolienMB} MB)
-de.Folien=Maximale Genauigkeit: PaddleOCR für Scans, Tabellen und Bilder (lädt {#FolienMB} MB)
-en.Formeln=Recognize formulas (downloads {#FormelnMB} MB)
-de.Formeln=Formeln erkennen (lädt {#FormelnMB} MB)
-en.Handschrift=Handwriting on the NVIDIA graphics card (10 GB, downloaded by the program after setup)
-de.Handschrift=Handschrift mit der NVIDIA-Grafikkarte (10 GB, lädt das Programm nach der Installation)
-en.HandschriftCpu=Handwriting (1.6 GB, downloaded by the program after setup)
-de.HandschriftCpu=Handschrift (1,6 GB, lädt das Programm nach der Installation)
-en.PfadZuLang=This folder path is too long. Please choose a shorter one.
-de.PfadZuLang=Dieser Ordnerpfad ist zu lang. Bitte einen kürzeren wählen.
-en.AuchEinstellungen=Also delete your settings and your own word list?
-de.AuchEinstellungen=Auch die Einstellungen und die eigene Wortliste löschen?
+en.Program=PDF-OCR with text recognition by Tesseract
+de.Program=PDF-OCR mit der Texterkennung Tesseract
+en.Paddle=Best accuracy: PaddleOCR for scans, tables and images (downloads {#PaddleocrMB} MB)
+de.Paddle=Maximale Genauigkeit: PaddleOCR für Scans, Tabellen und Bilder (lädt {#PaddleocrMB} MB)
+en.Formulas=Recognize formulas (downloads {#FormulasMB} MB)
+de.Formulas=Formeln erkennen (lädt {#FormulasMB} MB)
+en.Handwriting=Handwriting on the NVIDIA graphics card (10 GB, downloaded by the program after setup)
+de.Handwriting=Handschrift mit der NVIDIA-Grafikkarte (10 GB, lädt das Programm nach der Installation)
+en.HandwritingCpu=Handwriting (1.6 GB, downloaded by the program after setup)
+de.HandwritingCpu=Handschrift (1,6 GB, lädt das Programm nach der Installation)
+en.PathTooLong=This folder path is too long. Please choose a shorter one.
+de.PathTooLong=Dieser Ordnerpfad ist zu lang. Bitte einen kürzeren wählen.
+en.SettingsToo=Also delete your settings and your own word list?
+de.SettingsToo=Auch die Einstellungen und die eigene Wortliste löschen?
 
 [Types]
 Name: "auswahl"; Description: "{#Name}"; Flags: iscustom
 
 [Components]
-Name: "programm"; Description: "{cm:Programm}"; Types: auswahl; Flags: fixed
-Name: "folien"; Description: "{cm:Folien}"; Types: auswahl; Flags: checkablealone
-Name: "folien\formeln"; Description: "{cm:Formeln}"; Types: auswahl; Flags: dontinheritcheck
-Name: "folien\handschrift"; Description: "{cm:Handschrift}"; Check: HatNvidia; Flags: dontinheritcheck
-Name: "folien\handschriftcpu"; Description: "{cm:HandschriftCpu}"; Check: not HatNvidia; Flags: dontinheritcheck
+Name: "programm"; Description: "{cm:Program}"; Types: auswahl; Flags: fixed
+Name: "folien"; Description: "{cm:Paddle}"; Types: auswahl; Flags: checkablealone
+Name: "folien\formeln"; Description: "{cm:Formulas}"; Types: auswahl; Flags: dontinheritcheck
+Name: "folien\handschrift"; Description: "{cm:Handwriting}"; Check: HasNvidia; Flags: dontinheritcheck
+Name: "folien\handschriftcpu"; Description: "{cm:HandwritingCpu}"; Check: not HasNvidia; Flags: dontinheritcheck
 
 [Tasks]
 Name: "desktop"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [InstallDelete]
-; Aufräumen, was frühere Versionen dort hatten; Einstellungen, eigene Wörter und geladene Teile bleiben
+; Clean up what earlier versions had there; settings, own words and downloaded modules stay
 Type: filesandordirs; Name: "{app}\_internal"
+Type: filesandordirs; Name: "{app}\source"
 Type: filesandordirs; Name: "{app}\quellcode"
 Type: files; Name: "{app}\*.cmd"
+Type: files; Name: "{app}\teile.json"
+Type: files; Name: "{app}\grafikkarte_versionen.txt"
+Type: files; Name: "{app}\wordlists\fachwoerter.txt"
+Type: files; Name: "{app}\erststart.json"
 
 [Files]
-Source: "{#Quelle}\*"; DestDir: "{app}"; Excludes: "\paddle,\wordlists\eigene_woerter.txt"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#Quelle}\wordlists\eigene_woerter.txt"; DestDir: "{app}\wordlists"; Flags: onlyifdoesntexist uninsneveruninstall
-Source: "{#FolienUrl}"; DestName: "{#Name}_teil_folien.zip"; DestDir: "{app}"; ExternalSize: {#FolienGroesse}; Hash: "{#FolienSha}"; \
-  Components: folien; Check: Fehlt('paddle\python.exe'); Flags: external download extractarchive ignoreversion recursesubdirs createallsubdirs
-Source: "{#FormelnUrl}"; DestName: "{#Name}_teil_formeln.zip"; DestDir: "{app}"; ExternalSize: {#FormelnGroesse}; Hash: "{#FormelnSha}"; \
-  Components: folien\formeln; Check: Fehlt('paddle\modelle\official_models\PP-FormulaNet_plus-L'); \
+Source: "{#Source}\*"; DestDir: "{app}"; Excludes: "\paddle,\wordlists\own_words.txt"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#Source}\wordlists\own_words.txt"; DestDir: "{app}\wordlists"; Flags: onlyifdoesntexist uninsneveruninstall
+Source: "{#PaddleocrUrl}"; DestName: "{#Name}_teil_folien.zip"; DestDir: "{app}"; ExternalSize: {#PaddleocrSize}; Hash: "{#PaddleocrSha}"; \
+  Components: folien; Check: Missing('paddle\python.exe'); Flags: external download extractarchive ignoreversion recursesubdirs createallsubdirs
+Source: "{#FormulasUrl}"; DestName: "{#Name}_teil_formeln.zip"; DestDir: "{app}"; ExternalSize: {#FormulasSize}; Hash: "{#FormulasSha}"; \
+  Components: folien\formeln; Check: Missing('paddle\modelle\official_models\PP-FormulaNet_plus-L'); \
   Flags: external download extractarchive ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
@@ -90,11 +97,11 @@ Name: "{autodesktop}\{#Name}"; Filename: "{app}\{#Name}.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\{#Name}.exe"; Description: "{cm:LaunchProgram,{#Name}}"; Flags: nowait postinstall skipifsilent
-; Vom Programm gestartet, um es zu aktualisieren (aktualisieren.py): danach wieder öffnen
-Filename: "{app}\{#Name}.exe"; Parameters: "--aktualisiert"; Check: NeuStarten; Flags: nowait
+; Started by the program to update it (updater.py): open it again afterwards
+Filename: "{app}\{#Name}.exe"; Parameters: "--updated"; Check: Restart; Flags: nowait
 
 [UninstallDelete]
-; Was das Programm selbst angelegt hat
+; What the program itself has created
 Type: filesandordirs; Name: "{app}\paddle"
 Type: filesandordirs; Name: "{app}\paddle_gpu"
 Type: filesandordirs; Name: "{app}\paddle_gpu.neu"
@@ -102,99 +109,99 @@ Type: filesandordirs; Name: "{app}\handschrift"
 Type: filesandordirs; Name: "{app}\handschrift.neu"
 Type: filesandordirs; Name: "{app}\laden"
 Type: filesandordirs; Name: "{app}\entfernt"
-Type: files; Name: "{app}\erststart.json"
+Type: files; Name: "{app}\first_start.json"
 
 [Code]
-function OpenProcess(Zugriff: DWORD; Erben: BOOL; Nummer: DWORD): THandle; external 'OpenProcess@kernel32.dll stdcall';
-function WaitForSingleObject(Griff: THandle; Ms: DWORD): DWORD; external 'WaitForSingleObject@kernel32.dll stdcall';
-function CloseHandle(Griff: THandle): BOOL; external 'CloseHandle@kernel32.dll stdcall';
+function OpenProcess(Access: DWORD; Inherit: BOOL; Id: DWORD): THandle; external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Ms: DWORD): DWORD; external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): BOOL; external 'CloseHandle@kernel32.dll stdcall';
 
-{ Aus dem Programm heraus aktualisiert (/WARTE=Prozessnummer): erst anfangen, wenn es zu ist }
+{ Updated from within the program (/WARTE=process id): only begin when it is closed }
 function InitializeSetup: Boolean;
 var
-  Griff: THandle;
+  Handle: THandle;
 begin
-  Griff := OpenProcess($00100000, False, StrToIntDef(ExpandConstant('{param:WARTE|0}'), 0));      { SYNCHRONIZE }
-  if Griff <> 0 then begin
-    WaitForSingleObject(Griff, 60000);
-    CloseHandle(Griff);
+  Handle := OpenProcess($00100000, False, StrToIntDef(ExpandConstant('{param:WARTE|0}'), 0));      { SYNCHRONIZE }
+  if Handle <> 0 then begin
+    WaitForSingleObject(Handle, 60000);
+    CloseHandle(Handle);
   end;
   Result := True;
 end;
 
-function NeuStarten: Boolean;
+function Restart: Boolean;
 begin
   Result := ExpandConstant('{param:NEUSTART|0}') = '1';
 end;
 
-function RegGetValue(Wurzel: Int64; Schluessel, Name: String; Arten: Integer; var Art: Integer; var Wert: Int64; var Laenge: Integer): Integer;
+function RegGetValue(Root: Int64; Key, Name: String; Kinds: Integer; var Kind: Integer; var Value: Int64; var Length: Integer): Integer;
   external 'RegGetValueW@advapi32.dll stdcall';
 
-{ Eine NVIDIA-Grafikkarte, auf der Qwen Platz hat (9 GB)? Wie nvidia_da in folienmodus.py }
-function HatNvidia: Boolean;
+{ An NVIDIA graphics card with enough memory for Qwen (9 GB)? Like has_nvidia in readers.py }
+function HasNvidia: Boolean;
 var
-  I, Art, Laenge: Integer;
-  Karte, Hersteller: String;
-  Speicher: Int64;
+  I, Kind, Size: Integer;
+  Card, Vendor: String;
+  Memory: Int64;
 begin
   Result := FileExists(ExpandConstant('{sys}\nvidia-smi.exe'));
   if Result then
     for I := 0 to 31 do begin
-      Karte := Format('SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\%.4d', [I]);
-      Laenge := 8;
-      if RegQueryStringValue(HKLM, Karte, 'ProviderName', Hersteller) and (Hersteller = 'NVIDIA') and
-         (RegGetValue(-2147483646, Karte, 'HardwareInformation.qwMemorySize', $40, Art, Speicher, Laenge) = 0) then begin
-        Result := Speicher div 1073741824 >= 9;
+      Card := Format('SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\%.4d', [I]);
+      Size := 8;
+      if RegQueryStringValue(HKLM, Card, 'ProviderName', Vendor) and (Vendor = 'NVIDIA') and
+         (RegGetValue(-2147483646, Card, 'HardwareInformation.qwMemorySize', $40, Kind, Memory, Size) = 0) then begin
+        Result := Memory div 1073741824 >= 9;
         if Result then
           Exit;
       end;
     end;
 end;
 
-function Fehlt(Pfad: String): Boolean;
+function Missing(Name: String): Boolean;
 begin
-  Pfad := ExpandConstant('{app}\') + Pfad;
-  Result := not (FileExists(Pfad) or DirExists(Pfad));
+  Name := ExpandConstant('{app}\') + Name;
+  Result := not (FileExists(Name) or DirExists(Name));
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
-  if (CurPageID = wpSelectDir) and (Length(WizardDirValue) + 1 + {#Pfad} > 259) then begin
-    SuppressibleMsgBox(CustomMessage('PfadZuLang'), mbError, MB_OK, IDOK);
+  if (CurPageID = wpSelectDir) and (Length(WizardDirValue) + 1 + {#LongestPath} > 259) then begin
+    SuppressibleMsgBox(CustomMessage('PathTooLong'), mbError, MB_OK, IDOK);
     Result := False;
   end;
 end;
 
 var
-  Vorgewaehlt: String;
+  Preselected: String;
 
-function Wahl(Bestandteil: String; Da: Boolean): String;
+function Choice(Component: String; Present: Boolean): String;
 begin
-  Result := Bestandteil;
-  if not Da then
-    Result := '!' + Bestandteil;
+  Result := Component;
+  if not Present then
+    Result := '!' + Component;
 end;
 
-{ Beim Aktualisieren ist vorgewählt, was da ist, und nicht, was beim letzten Mal gewählt war: Module lassen sich im Programm laden und entfernen }
+{ For an update, what is there is preselected and not what was chosen last time: modules can be downloaded and removed in the program }
 procedure CurPageChanged(CurPageID: Integer);
 var
-  Ordner: String;
-  Folien: Boolean;
+  Folder: String;
+  Paddle: Boolean;
 begin
-  Ordner := AddBackslash(WizardDirValue);
-  if (CurPageID <> wpSelectComponents) or (Ordner = Vorgewaehlt) or (ExpandConstant('{param:COMPONENTS|}') <> '')
-     or not FileExists(Ordner + '{#Name}.exe') then
+  Folder := AddBackslash(WizardDirValue);
+  if (CurPageID <> wpSelectComponents) or (Folder = Preselected) or (ExpandConstant('{param:COMPONENTS|}') <> '')
+     or not FileExists(Folder + '{#Name}.exe') then
     Exit;
-  Vorgewaehlt := Ordner;
-  Folien := FileExists(Ordner + 'paddle\python.exe');
-  WizardSelectComponents(Wahl('folien', Folien) + ',' +
-    Wahl('folien\formeln', Folien and DirExists(Ordner + 'paddle\modelle\official_models\PP-FormulaNet_plus-L')) + ',' +
-    Wahl('folien\handschrift', Folien and DirExists(Ordner + 'paddle_gpu\qwen')) + ',' +
-    Wahl('folien\handschriftcpu', Folien and DirExists(Ordner + 'handschrift')));
+  Preselected := Folder;
+  Paddle := FileExists(Folder + 'paddle\python.exe');
+  WizardSelectComponents(Choice('folien', Paddle) + ',' +
+    Choice('folien\formeln', Paddle and DirExists(Folder + 'paddle\modelle\official_models\PP-FormulaNet_plus-L')) + ',' +
+    Choice('folien\handschrift', Paddle and DirExists(Folder + 'paddle_gpu\qwen')) + ',' +
+    Choice('folien\handschriftcpu', Paddle and DirExists(Folder + 'handschrift')));
 end;
 
-{ Übersicht vor dem Installieren: ohne den Setup-Typ, es gibt nur einen }
+{ Summary before installing: without the setup type, there is only one }
 function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
 begin
   Result := MemoDirInfo + NewLine + NewLine + MemoComponentsInfo;
@@ -202,33 +209,47 @@ begin
     Result := Result + NewLine + NewLine + MemoTasksInfo;
 end;
 
-{ Übergabe an das Programm: die Sprache, wenn sie nicht die von Windows ist, und die Handschrift-Erkennung, die es noch laden soll }
+{ Own word list from version 2.6 or earlier: it only gets its new name }
+procedure KeepOwnWords;
+var
+  Folder: String;
+begin
+  Folder := ExpandConstant('{app}\wordlists\');
+  if FileExists(Folder + 'eigene_woerter.txt') and not FileExists(Folder + 'own_words.txt') then
+    RenameFile(Folder + 'eigene_woerter.txt', Folder + 'own_words.txt');
+end;
+
+{ Handed over to the program: the language if it is not the one of Windows, and the handwriting recognition it still has to download }
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  Sprache, Windows, Nachladen: String;
+  Language, Windows, ToDownload: String;
 begin
+  if CurStep = ssInstall then
+    KeepOwnWords;
   if CurStep <> ssPostInstall then
     Exit;
   Windows := 'en';
   if (GetUILanguage and $3FF) = $07 then
     Windows := 'de';
-  if Fehlt('einstellungen.json') and (ActiveLanguage <> Windows) then
-    Sprache := '"sprache": "' + ActiveLanguage + '"';
-  if WizardIsComponentSelected('folien\handschrift') and Fehlt('paddle_gpu\qwen') then
-    Nachladen := '"nachladen": ["vl"]';
-  if WizardIsComponentSelected('folien\handschriftcpu') and Fehlt('handschrift') then
-    Nachladen := '"nachladen": ["hs"]';
-  if (Sprache <> '') and (Nachladen <> '') then
-    Sprache := Sprache + ', ';
-  if Sprache + Nachladen <> '' then
-    SaveStringToFile(ExpandConstant('{app}\erststart.json'), '{' + Sprache + Nachladen + '}', False);
+  if Missing('settings.json') and Missing('einstellungen.json') and (ActiveLanguage <> Windows) then      { (the second up to version 2.6) }
+    Language := '"language": "' + ActiveLanguage + '"';
+  if WizardIsComponentSelected('folien\handschrift') and Missing('paddle_gpu\qwen') then
+    ToDownload := '"to_download": ["vl"]';
+  if WizardIsComponentSelected('folien\handschriftcpu') and Missing('handschrift') then
+    ToDownload := '"to_download": ["hw"]';
+  if (Language <> '') and (ToDownload <> '') then
+    Language := Language + ', ';
+  if Language + ToDownload <> '' then
+    SaveStringToFile(ExpandConstant('{app}\first_start.json'), '{' + Language + ToDownload + '}', False);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if (CurUninstallStep = usUninstall) and
-     (SuppressibleMsgBox(CustomMessage('AuchEinstellungen'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES) then begin
+     (SuppressibleMsgBox(CustomMessage('SettingsToo'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES) then begin
+    DeleteFile(ExpandConstant('{app}\settings.json'));
     DeleteFile(ExpandConstant('{app}\einstellungen.json'));
+    DeleteFile(ExpandConstant('{app}\wordlists\own_words.txt'));
     DeleteFile(ExpandConstant('{app}\wordlists\eigene_woerter.txt'));
   end;
 end;

@@ -37,7 +37,7 @@ Settings
 
 Modules
 
-  Choose PaddleOCR (@FOLIEN_LADEN@), formulas (@FORMELN_LADEN@) and handwriting (Qwen 10 GB or GLM-OCR 1.6 GB)
+  Choose PaddleOCR (@PADDLEOCR_MB@), formulas (@FORMULAS_MB@) and handwriting (Qwen 10 GB or GLM-OCR 1.6 GB)
   during setup, or download them later in the settings under "Modules". That page also shows how much space they use and lets you
   remove them again. An interrupted download continues the next time you start the program. The portable ZIP already contains
   PaddleOCR and formulas.
@@ -51,7 +51,7 @@ Updates
 
 Your own words
 
-  Add names and technical terms to wordlists\eigene_woerter.txt, one word per line. The program then no longer takes them for
+  Add names and technical terms to wordlists\own_words.txt, one word per line. The program then no longer takes them for
   misreadings and corrects similar readings to them.
 
 
@@ -66,7 +66,7 @@ Without a window
   PDF-OCR.exe --batch --accuracy=best --formulas OUTPUT_FOLDER file1.pdf file2.pdf
 
   --accuracy=fast|normal|best   --formulas   --handwriting   --fraktur=auto|always|off   --language=de|en
-  PDF-OCR.exe --download folien formeln hs  downloads modules (PaddleOCR, formulas, handwriting; vl instead of hs with an NVIDIA card).
+  PDF-OCR.exe --download paddleocr formulas hw  downloads modules (PaddleOCR, formulas, handwriting; vl instead of hw with an NVIDIA card).
 
 
 Requirements
@@ -80,10 +80,10 @@ If something goes wrong
 
   - Windows warns about an unknown publisher because the program is not signed: "More info", then "Run anyway".
   - The log under "Details" lists every page that could not be read, or only in part, and says why.
-  - Portable ZIP: its paths are up to @PFAD@ characters long and Windows usually allows only 260. Do not put the folder too deep.
+  - Portable ZIP: its paths are up to @PATH@ characters long and Windows usually allows only 260. Do not put the folder too deep.
   - Report a problem: https://github.com/Syntroxx/PDF-OCR/issues
 
 
 License
 
-  GNU AGPL-3.0. The source code is in the folder "quellcode"; the included software and its licenses are listed in LICENSES.txt.
+  GNU AGPL-3.0. The source code is in the folder "source"; the included software and its licenses are listed in LICENSES.txt.

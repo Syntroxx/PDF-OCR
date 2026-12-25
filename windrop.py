@@ -1,7 +1,7 @@
-"""Drag & Drop von Dateien aus dem Explorer in ein Tk-Fenster (Windows, ohne Zusatzbibliothek).
+"""Drag and drop of files from Explorer onto a Tk window (Windows, without an extra library).
 
-Das Fenster wird für WM_DROPFILES registriert; die Fensterprozedur wird so ergänzt, dass abgelegte
-Pfade (Unicode, auch mit Umlauten) an eine Python-Funktion übergeben werden.
+The window is registered for WM_DROPFILES, and its window procedure is extended to pass the dropped
+paths (Unicode, umlauts included) to a Python function.
 """
 
 import ctypes
@@ -13,10 +13,10 @@ GWLP_WNDPROC = -4
 
 
 def enable(window, sink):
-    """Übergibt sink(liste_von_pfaden), wenn Dateien auf das Fenster gezogen werden.
-    Wichtig: sink wird mitten in der Windows-Nachrichtenverarbeitung aufgerufen und darf daher KEINE
-    Tk-Funktionen benutzen (z.B. nur queue.put) – das Fenster holt die Pfade selbst ab.
-    Gibt False zurück, wenn Drag & Drop hier nicht verfügbar ist."""
+    """Calls sink(list_of_paths) when files are dropped onto the window.
+    Important: sink is called in the middle of Windows' message handling and must therefore not use ANY
+    Tk functions (just queue.put, for example); the window fetches the paths itself.
+    Returns False if drag and drop is not available here."""
     if sys.platform != "win32":
         return False
     try:
@@ -35,7 +35,7 @@ def enable(window, sink):
         shell32.DragFinish.argtypes = [ctypes.c_void_p]
 
         window.update_idletasks()
-        hwnd = int(window.wm_frame(), 16)              # äußeres Fenster (mit Titelleiste)
+        hwnd = int(window.wm_frame(), 16)              # outer window (with title bar)
         old = {}
 
         def proc(h, msg, wp, lp):
@@ -57,7 +57,7 @@ def enable(window, sink):
         new_proc = wndproc_t(proc)
         old["proc"] = user32.SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ctypes.cast(new_proc, ctypes.c_void_p))
         shell32.DragAcceptFiles(hwnd, True)
-        window._windrop_keepalive = new_proc          # Referenz halten, sonst stürzt Windows ab
+        window._windrop_keepalive = new_proc          # keep a reference, otherwise Windows crashes
         window._windrop_hwnd = hwnd
         return True
     except Exception:

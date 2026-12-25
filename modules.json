@@ -1,14 +1,14 @@
 {
- "folien": {
+ "paddleocr": {
   "url": "https://github.com/Syntroxx/PDF-OCR/releases/download/v1.3.0/PDF-OCR_teil_folien.zip",
-  "groesse": 423261477,
+  "size": 423261477,
   "sha256": "b066227d33c405f03473867d3533088d09a2362f72745c71c7fd1e599733bf5d",
-  "platz": 1134977909
+  "space": 1134977909
  },
- "formeln": {
+ "formulas": {
   "url": "https://github.com/Syntroxx/PDF-OCR/releases/download/v1.3.0/PDF-OCR_teil_formeln.zip",
-  "groesse": 788675539,
+  "size": 788675539,
   "sha256": "d394f0d0babce36d49851fd880e42b9a8f5e1bcc3dcdee627d6ace4449836e74",
-  "platz": 865871934
+  "space": 865871934
  }
 }

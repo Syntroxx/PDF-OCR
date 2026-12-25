@@ -1,6 +1,6 @@
-# Getestete Paketversionen fuer "Handschrift mit Grafikkarte" (grafikkarte_einrichten.cmd installiert genau diese).
-# Stand 2026-12-08, erzeugt mit "pip freeze" aus der Umgebung, mit der alle Messungen gemacht wurden.
-# PaddlePaddle 3.2.1 fuer CUDA 12.6 kommt vom Paketserver von PaddlePaddle, alles andere von pypi.org.
+# Tested package versions for "Handwriting with graphics card" (modules.py installs exactly these).
+# As of 2026-12-08, created with "pip freeze" from the environment used for all measurements.
+# PaddlePaddle 3.2.1 for CUDA 12.6 comes from the package server of PaddlePaddle, everything else from pypi.org.
 --extra-index-url https://www.paddlepaddle.org.cn/packages/stable/cu126/
 aiohappyeyeballs==2.7.1
 aiohttp==3.14.5

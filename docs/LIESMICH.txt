@@ -36,7 +36,7 @@ Einstellungen
 
 Module
 
-  PaddleOCR (@FOLIEN_LADEN@), Formeln (@FORMELN_LADEN@) und Handschrift (Qwen 10 GB oder GLM-OCR 1,6 GB) wählt man bei der
+  PaddleOCR (@PADDLEOCR_MB@), Formeln (@FORMULAS_MB@) und Handschrift (Qwen 10 GB oder GLM-OCR 1,6 GB) wählt man bei der
   Installation oder lädt sie später in den Einstellungen unter "Module". Dort steht auch, wie viel Platz sie belegen, und dort lassen
   sie sich wieder entfernen. Ein unterbrochener Download geht beim nächsten Start weiter. In der portablen ZIP liegen PaddleOCR und
   Formeln schon bei.
@@ -50,7 +50,7 @@ Updates
 
 Eigene Wörter
 
-  Namen und Fachbegriffe gehören in wordlists\eigene_woerter.txt, ein Wort je Zeile. Das Programm hält sie dann nicht für
+  Namen und Fachbegriffe gehören in wordlists\own_words.txt, ein Wort je Zeile. Das Programm hält sie dann nicht für
   Lesefehler und verbessert ähnliche Lesungen zu ihnen.
 
 
@@ -65,7 +65,7 @@ Ohne Fenster
   PDF-OCR.exe --batch --genauigkeit=maximal --formeln ZIELORDNER datei1.pdf datei2.pdf
 
   --genauigkeit=schnell|normal|maximal   --formeln   --handschrift   --fraktur=auto|immer|aus   --sprache=de|en
-  PDF-OCR.exe --laden folien formeln hs  lädt Module (PaddleOCR, Formeln, Handschrift; vl statt hs mit NVIDIA-Grafikkarte).
+  PDF-OCR.exe --laden paddleocr formulas hw  lädt Module (PaddleOCR, Formeln, Handschrift; vl statt hw mit NVIDIA-Grafikkarte).
 
 
 Voraussetzungen
@@ -80,11 +80,11 @@ Wenn etwas nicht klappt
   - Windows warnt vor einem unbekannten Herausgeber, weil das Programm nicht signiert ist: "Weitere Informationen", dann
     "Trotzdem ausführen".
   - Welche Seite nicht oder nur eingeschränkt gelesen wurde, steht mit dem Grund im Protokoll unter "Details".
-  - Portable ZIP: Die Pfade darin sind bis zu @PFAD@ Zeichen lang, und Windows erlaubt meist nur 260. Den Ordner deshalb nicht
+  - Portable ZIP: Die Pfade darin sind bis zu @PATH@ Zeichen lang, und Windows erlaubt meist nur 260. Den Ordner deshalb nicht
     tief verschachtelt ablegen.
   - Fehler melden: https://github.com/Syntroxx/PDF-OCR/issues
 
 
 Lizenz
 
-  GNU AGPL-3.0. Der Quellcode liegt im Ordner "quellcode", die enthaltene Software und ihre Lizenzen stehen in LICENSES.txt.
+  GNU AGPL-3.0. Der Quellcode liegt im Ordner "source", die enthaltene Software und ihre Lizenzen stehen in LICENSES.txt.

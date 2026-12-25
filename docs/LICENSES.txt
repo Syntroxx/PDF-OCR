@@ -2,7 +2,7 @@ PDF-OCR @VERSION@: included software and licenses
 =============================================
 
 PDF-OCR is licensed under the GNU AGPL-3.0, because it uses PyMuPDF. If you pass the program on, you must include its source
-code; it is in the folder "quellcode".
+code; it is in the folder "source".
 
 In the program
   Tesseract OCR 5 (Apache-2.0), Windows build by UB Mannheim, with Leptonica and further libraries: see tesseract\LICENSE and
@@ -17,11 +17,11 @@ In the program
 In the folder "paddle" (accuracy "Best" and formulas)
   Python @PYTHON@ (PSF License, paddle\LICENSE.txt)
   PaddlePaddle @PADDLEPADDLE@, PaddleOCR @PADDLEOCR@ and PaddleX (Apache-2.0)
-  Models @MODELLE@
+  Models @MODELS@
     (Apache-2.0, see paddle\modelle\official_models)
   Their dependencies, among them NumPy, OpenCV, pandas, Pillow and Shapely, and Intel MKL, oneDNN and OpenMP inside the
     PaddlePaddle package; every package has its license in paddle\Lib\site-packages\<package>-<version>.dist-info
-  Microsoft Visual C++ runtime: @LAUFZEIT@
+  Microsoft Visual C++ runtime: @RUNTIME@
 
 Downloaded only if you switch on handwriting
   PaddlePaddle for CUDA, PaddleOCR, PaddleX and the model PP-DocLayoutV4 (Apache-2.0)
