@@ -55,12 +55,33 @@ Alle Schalter stehen in der [Anleitung](docs/LIESMICH.txt).
 
 Unter Windows mit Python 3.12 (64 Bit):
 
-1. `pip install pyinstaller pymupdf opencv-python-headless numpy pikepdf pefile pillow`
+1. `pip install --require-hashes -r build_requirements.txt`
 2. Tesseract 5 ([Fassung der UB Mannheim](https://github.com/UB-Mannheim/tesseract/wiki)) und
    [Inno Setup 7](https://jrsoftware.org/isinfo.php) installieren.
-3. `paddle_einrichten.cmd` starten, es richtet PaddleOCR im Ordner `paddle` ein. Dann eine Datei mit Genauigkeit „Maximal“ lesen,
-   dabei lädt PaddleOCR seine Modelle.
-4. `python build_portable.py` baut `PDF-OCR_portable.zip` und `PDF-OCR_Setup.exe` neben dem Projektordner.
+3. `python build_portable.py --download-parts` baut `PDF-OCR_portable.zip` und `PDF-OCR_Setup.exe` neben dem Projektordner.
+
+Genauso baut [GitHub Actions](.github/workflows/build.yml) beide Dateien für jede neue Version. PaddleOCR und seine Modelle ändern sich
+selten, deshalb nimmt der Bau sie aus einem früheren Release und prüft ihre Prüfsummen. Wer sie selbst zusammenstellen will, startet
+`paddle_einrichten.cmd`, liest eine Datei mit Genauigkeit „Maximal“ (dabei lädt PaddleOCR seine Modelle) und baut ohne `--download-parts`.
+
+## Code signing policy
+
+Kostenlose Codesignatur durch [SignPath.io](https://about.signpath.io), Zertifikat der [SignPath Foundation](https://signpath.org).
+
+*Noch nicht aktiv: Bis das Zertifikat erteilt ist, sind die Dateien nicht signiert.*
+
+- Entwicklung und Durchsicht: [Syntroxx](https://github.com/Syntroxx)
+- Freigabe: [Syntroxx](https://github.com/Syntroxx)
+
+Signiert werden nur Dateien, die GitHub Actions aus diesem Quellcode gebaut hat, und jede Version wird von Hand freigegeben. Programme
+anderer Projekte, die PDF-OCR mitbringt, etwa Tesseract und Python, werden nicht mit diesem Zertifikat signiert.
+
+**Datenschutz:** Das Programm überträgt keine Daten an andere Systeme, außer wenn es der Benutzer oder die Person, die es installiert oder
+betreibt, ausdrücklich verlangt. Die PDFs verlassen den Rechner nie. Online geht PDF-OCR nur, um ausgewählte Module zu laden und wenn man
+nach Updates sucht. Dann verbindet es sich mit GitHub
+([Datenschutz](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)), für Handschrift auch mit
+Hugging Face ([Datenschutz](https://huggingface.co/privacy)) und für Handschrift auf einer NVIDIA-Grafikkarte außerdem mit PyPI
+([Datenschutz](https://policies.python.org/pypi.org/Privacy-Notice/)) und paddlepaddle.org.cn.
 
 ## Lizenz
 

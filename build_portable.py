@@ -1,21 +1,23 @@
-"""Baut PDF-OCR: PDF-OCR_portable.zip (Programm mit PaddleOCR und Formeln, zum Entpacken) und PDF-OCR_Setup.exe (Installer).
+"""Builds PDF-OCR: PDF-OCR_portable.zip (the program with PaddleOCR and formulas, just unpack it) and PDF-OCR_Setup.exe (installer).
 
-Aufruf:  python build_portable.py [--nur-pruefwerkzeuge] [ZIP-Ziel]
-Voraussetzungen auf dem Bau-Rechner: Python mit pyinstaller, pymupdf, opencv-python-headless, numpy, pikepdf und pillow, eine
-Tesseract-Installation (C:\\Program Files\\Tesseract-OCR), Inno Setup 7 für den Installer (ISCC.exe im Suchpfad, in C:\\Program Files oder
-aus der Umgebungsvariablen ISCC). Auf dem Zielrechner wird nichts davon gebraucht.
+Usage:  python build_portable.py [--download-parts | --test-tools-only] [ZIP target]
+Needed on the build machine: Python 3.12 with the packages from build_requirements.txt (pinned versions with checksums), an installed
+Tesseract (C:\\Program Files\\Tesseract-OCR), Inno Setup 7 for the installer (ISCC.exe on the search path, in C:\\Program Files or named by
+the environment variable ISCC). The target machine needs none of this.
 
-PaddleOCR (Genauigkeit "Maximal") kommt als eigener Ordner "paddle" neben die .exe, nicht in sie hinein: ein Python zum Mitnehmen mit den
-Paketen der Umgebung "paddle" des Bau-Rechners (eingerichtet mit paddle_einrichten.cmd), den Erkennungsmodellen aus dessen PaddleX-Speicher
-(%USERPROFILE%\\.paddlex, dort nach dem ersten Lauf mit "Maximal") und der Visual-C++-Laufzeit. Der Bau probiert das mit dem beigelegten
-Python aus (leeres Benutzerprofil, kein Suchpfad, kein Netz) und bricht sonst ab. Qwen und PaddlePaddle für die Grafikkarte (Handschrift, 10 GB)
-liegen nie bei; das Programm lädt sie auf dem Zielrechner (teile.py, grafikkarte_versionen.txt).
+PaddleOCR (accuracy "Best") goes into its own folder "paddle" next to the .exe, not into it: a portable Python with the packages of the
+build machine's environment "paddle" (set up with paddle_einrichten.cmd), the recognition models from its PaddleX cache
+(%USERPROFILE%\\.paddlex, filled by the first run with "Best") and the Visual C++ runtime. The build tries this out with the bundled Python
+(empty user profile, no search path, no network) and stops if it fails. Qwen and PaddlePaddle for the graphics card (handwriting, 10 GB) are
+never bundled; the program downloads them on the target machine (teile.py, grafikkarte_versionen.txt).
 
-Der Installer (installer.iss) enthält das Programm ohne den Ordner "paddle" und lädt PaddleOCR und die Formeln als zwei ZIPs aus einem
-GitHub-Release (teile_packen). teile.json nennt ihre Adressen und Prüfsummen. Ein Teil, der sich seit einem früheren Release nicht
-geändert hat, behält dessen Adresse; ein geänderter muss mit zum Release hochgeladen werden, der Bau sagt es.
---nur-pruefwerkzeuge packt nur die Prüfwerkzeuge neu (PDF-OCR_test.zip neben dem ZIP-Ziel), ohne das Programm zu bauen.
-Die fertige ZIP prüft test\\zip_pruefung.py, den Installer test\\installer_test.py.
+The installer (installer.iss) contains the program without the folder "paddle" and downloads PaddleOCR and the formulas as two ZIPs from a
+GitHub release (pack_parts). teile.json holds their addresses and checksums. A part that has not changed since an earlier release keeps that
+address; a changed one has to be uploaded with the release, the build says so.
+--download-parts does not put the folder "paddle" together but downloads the two parts from there and verifies their checksums. This needs
+neither the environment "paddle" nor models, and the ZIP contains the same files. GitHub builds this way (.github/workflows/build.yml).
+--test-tools-only just packs the test tools again (PDF-OCR_test.zip next to the ZIP target), without building the program.
+The finished ZIP is checked by test\\zip_pruefung.py, the installer by test\\installer_test.py.
 """
 
 import hashlib
@@ -34,33 +36,45 @@ import pefile
 
 HERE = Path(__file__).resolve().parent
 TESS_DIR = Path(r"C:\Program Files\Tesseract-OCR")
-FRAKTUR_MODELLE = ("frak2021", "german_print", "deu_latf")   # wie engine.FRAKTUR_MODELLE (ohne engine zu laden)
+FRAKTUR_MODELS = ("frak2021", "german_print", "deu_latf")   # as in engine.py (without loading it)
 VERSION = re.search(r'^__version__ = "(\d+\.\d+\.\d+)"', (HERE / "pdf_ocr.py").read_text(encoding="utf-8"),
-                    re.M)[1]                                  # wie pdf_ocr.__version__ (ohne es zu laden)
+                    re.M)[1]                                  # as pdf_ocr.__version__ (without loading it)
 NAME = "PDF-OCR"
 SOURCES = ["pdf_ocr.py", "engine.py", "folienmodus.py", "paddle_leser.py", "vl_leser.py", "hs_leser.py", "schreiber.py", "teile.py", "aktualisieren.py", "lexicon.py",
            "sprache.py", "texte_en.py", "arbeiter.py", "vorschau.py", "einstellungen.py", "oberflaeche.py", "windrop.py", "build_portable.py", "installer.iss", "installer.png",
-           "paddle_einrichten.cmd", "paddle_versionen.txt"]
+           "paddle_einrichten.cmd", "paddle_versionen.txt", "build_requirements.txt"]
 RELEASES = "https://github.com/Syntroxx/PDF-OCR/releases/download/"
-FORMEL_MODELLE = ("PP-FormulaNet_plus-L", "PP-DocLayout_plus-L")            # wie folienmodus.FORMEL_MODELLE
-VL_MODELLE = ("PaddleOCR-VL-1.8", "PP-DocLayoutV4")    # für die Grafikkarte: nicht in die ZIP (siehe oben)
-PADDLE_ENV = HERE / "paddle"                                  # PaddleOCR-Umgebung des Bau-Rechners (venv)
-# Teile der Python-Installation, die der Lesedienst nicht braucht: Pakete der Installation (die Umgebung hat eigene),
-# Selbsttests, IDLE, Tcl/Tk, der pip-Vorrat
-STDLIB_OHNE = {"site-packages", "test", "idlelib", "tkinter", "turtledemo", "ensurepip"}
-DLLS_OHNE = ("_test", "_ctypes_test", "_tkinter", "tcl8", "tk8", "xxlimited")
-LAUFZEIT = re.compile(r"(vcruntime|msvcp|msvcr|vcomp|concrt|vccorlib)\d+\w*\.dll$")      # Visual-C++-Laufzeit
+FORMULA_MODELS = ("PP-FormulaNet_plus-L", "PP-DocLayout_plus-L")            # as in folienmodus.py
+VL_MODELS = ("PaddleOCR-VL-1.8", "PP-DocLayoutV4")    # for the graphics card: not in the ZIP (see above)
+PADDLE_ENV = HERE / "paddle"                                  # PaddleOCR environment of the build machine (venv)
+# Parts of the Python installation the reader does not need: packages of the installation (the environment has its own),
+# self-tests, IDLE, Tcl/Tk, the pip bundle
+STDLIB_WITHOUT = {"site-packages", "test", "idlelib", "tkinter", "turtledemo", "ensurepip"}
+DLLS_WITHOUT = ("_test", "_ctypes_test", "_tkinter", "tcl8", "tk8", "xxlimited")
+RUNTIME = re.compile(r"(vcruntime|msvcp|msvcr|vcomp|concrt|vccorlib)\d+\w*\.dll$")      # Visual C++ runtime
+
+
+def version_info(target):
+    """Writes to target what Windows shows for PDF-OCR.exe under Properties → Details (SignPath requires it for signing)"""
+    number = (*map(int, VERSION.split(".")), 0)
+    fields = {"CompanyName": "Syntroxx", "FileDescription": NAME, "FileVersion": VERSION, "InternalName": NAME, "LegalCopyright": "Syntroxx, GNU AGPL-3.0",
+              "OriginalFilename": f"{NAME}.exe", "ProductName": NAME, "ProductVersion": VERSION}
+    target.write_text(f"VSVersionInfo(ffi=FixedFileInfo(filevers={number}, prodvers={number}, mask=0x3f, flags=0, OS=0x40004, fileType=1, subtype=0, date=(0, 0)),\n"
+                      f"  kids=[StringFileInfo([StringTable('040904B0', [{', '.join(f'StringStruct({k!r}, {v!r})' for k, v in fields.items())}])]),\n"
+                      "        VarFileInfo([VarStruct('Translation', [0x0409, 1200])])])\n", encoding="utf-8")
+    return target
+
 
 def strip_debug_sections(path):
-    """Entfernt eingebettete DWARF-Debug-Abschnitte (MinGW-Builds) wie "strip --strip-debug".
-    Diese Abschnitte stehen am Dateiende, sind als verwerfbar markiert und werden nie benutzt.
-    Gibt die eingesparten Bytes zurück (0, wenn nichts sicher entfernt werden kann)."""
+    """Removes embedded DWARF debug sections (MinGW builds) like "strip --strip-debug".
+    These sections are at the end of the file, marked as discardable and never used.
+    Returns the number of bytes saved (0 if nothing can be removed safely)."""
     pe = pefile.PE(str(path), fast_load=True)
     secs = pe.sections
     debug = [i for i, s in enumerate(secs)
              if s.Name.startswith(b"/") and s.Characteristics & 0x02000000]   # IMAGE_SCN_MEM_DISCARDABLE
     if not debug or debug != list(range(debug[0], len(secs))):
-        return 0                                   # nur, wenn alle Debug-Abschnitte am Ende liegen
+        return 0                                   # only if all debug sections are at the end
     keep = secs[:debug[0]]
     cut = min(s.PointerToRawData for s in secs[debug[0]:] if s.PointerToRawData)
     if any(s.PointerToRawData + s.SizeOfRawData > cut for s in keep):
@@ -71,14 +85,14 @@ def strip_debug_sections(path):
     data = bytearray(pe.__data__[:cut])
     old = len(pe.__data__)
     pe.close()
-    # Header anpassen: Abschnittsanzahl, Symboltabelle, Bildgröße; entfernte Abschnittsköpfe nullen
+    # Adjust the header: number of sections, symbol table, image size; clear the removed section headers
     e_lfanew = int.from_bytes(data[0x3C:0x40], "little")
     fh = e_lfanew + 4
     data[fh + 2:fh + 4] = len(keep).to_bytes(2, "little")             # NumberOfSections
     data[fh + 8:fh + 16] = bytes(8)                                    # PointerToSymbolTable, NumberOfSymbols
     opt = fh + 20
     data[opt + 56:opt + 60] = size_of_image.to_bytes(4, "little")       # SizeOfImage
-    data[opt + 64:opt + 68] = bytes(4)                                 # CheckSum (für DLLs ohne Bedeutung)
+    data[opt + 64:opt + 68] = bytes(4)                                 # CheckSum (irrelevant for DLLs)
     size_opt = int.from_bytes(data[fh + 16:fh + 18], "little")
     sec_table = opt + size_opt
     for i in range(len(keep), len(secs)):
@@ -94,65 +108,65 @@ def tesseract_output(tess_dir, image):
                           capture_output=True, env=env, cwd=str(tess_dir)).stdout
 
 
-def importe(datei):
-    """Namen (klein geschrieben) der DLLs, die ein Programm oder eine DLL lädt, auch verzögert."""
-    pe = pefile.PE(str(datei), fast_load=True)
+def imported_dlls(file):
+    """Names (lower case) of the DLLs a program or DLL loads, including delayed imports."""
+    pe = pefile.PE(str(file), fast_load=True)
     pe.parse_data_directories(directories=[
         pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"],
         pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT"]])
-    namen = {entry.dll.decode().lower() for attr in ("DIRECTORY_ENTRY_IMPORT", "DIRECTORY_ENTRY_DELAY_IMPORT")
+    names = {entry.dll.decode().lower() for attr in ("DIRECTORY_ENTRY_IMPORT", "DIRECTORY_ENTRY_DELAY_IMPORT")
              for entry in getattr(pe, attr, [])}
     pe.close()
-    return namen
+    return names
 
 
 def dll_closure(exe):
-    """Alle DLLs aus dem Tesseract-Ordner, die tesseract.exe (indirekt) lädt."""
+    """All DLLs from the Tesseract folder that tesseract.exe loads, directly or indirectly."""
     local = {f.name.lower(): f for f in TESS_DIR.glob("*.dll")}
     need, todo = set(), [exe]
     while todo:
-        for n in importe(todo.pop()):
+        for n in imported_dlls(todo.pop()):
             if n in local and n not in need:
                 need.add(n)
                 todo.append(local[n])
     return sorted(local[n] for n in need)
 
 
-def laufzeit_dlls(ordner):
-    """Die Visual-C++-Laufzeit, die Programme unter ordner laden und die dort fehlt (msvcp140.dll, vcomp140.dll …):
-    auf dem Bau-Rechner findet Windows sie in System32, auf einem frischen Rechner fehlt sie dort.
-    -> (Dateien aus System32 zum Beilegen, Namen sonstiger DLLs, die weder beiliegen noch in System32 stehen)"""
+def runtime_dlls(folder):
+    """The Visual C++ runtime that programs below folder load and that is missing there (msvcp140.dll, vcomp140.dll …):
+    on the build machine Windows finds it in System32, on a fresh machine it is not there.
+    -> (files from System32 to bundle, names of other DLLs that are neither bundled nor in System32)"""
     sys32 = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
-    todo = [p for p in ordner.rglob("*") if p.suffix.lower() in (".pyd", ".dll", ".exe") and p.is_file()]
-    da = {p.name.lower() for p in todo}
-    holen, fehlt = {}, set()
+    todo = [p for p in folder.rglob("*") if p.suffix.lower() in (".pyd", ".dll", ".exe") and p.is_file()]
+    present = {p.name.lower() for p in todo}
+    bundle, missing = {}, set()
     while todo:
         try:
-            namen = importe(todo.pop())
-        except pefile.PEFormatError:                   # heißt nur so, ist kein Programm
+            names = imported_dlls(todo.pop())
+        except pefile.PEFormatError:                   # only named like one, not a program
             continue
-        for n in namen - da - set(holen):
-            if n.startswith(("api-ms-", "ext-ms-")):   # Namen für Windows-Funktionen, keine Dateien
+        for n in names - present - set(bundle):
+            if n.startswith(("api-ms-", "ext-ms-")):   # names of Windows functions, not files
                 continue
             if not (sys32 / n).is_file():
-                fehlt.add(n)
-            elif LAUFZEIT.match(n):
-                holen[n] = sys32 / n
+                missing.add(n)
+            elif RUNTIME.match(n):
+                bundle[n] = sys32 / n
                 todo.append(sys32 / n)
-    return [holen[n] for n in sorted(holen)], sorted(fehlt)
+    return [bundle[n] for n in sorted(bundle)], sorted(missing)
 
 
-# Übersetzt die Module, die der Lesedienst geladen hat, neu – so, dass Python sie ohne Blick auf die Quelldatei nimmt
-# ("unchecked hash"): Die üblichen Fassungen gelten nur zur Änderungszeit ihrer Quelle, und die übersteht eine ZIP-Datei
-# nicht genau (2-Sekunden-Raster, Zeitzone); Python übersetzte dann beim ersten Start alles noch einmal. Als Dateiname
-# steht in den Modulen der Pfad ab dem Ordner "paddle" (nichts vom Bau-Rechner); beim Laden setzt Python den echten ein.
-PYC_FEST = """
+# Compiles the modules the reader has loaded again, in a way that lets Python use them without looking at the source file ("unchecked hash"):
+# the usual versions are only valid for the modification time of their source, and a ZIP file does not preserve that exactly (2-second steps,
+# time zone); Python would then compile everything again at the first start. The modules carry the path from the folder "paddle" on as their
+# file name (nothing from the build machine); Python puts in the real one when it loads them.
+FIX_PYC = """
 import pathlib, py_compile, sys
-wurzel, n = pathlib.Path(sys.argv[1]), 0
-for pyc in sorted(wurzel.rglob("__pycache__/*.pyc")):
-    quelle = pyc.parent.parent / (pyc.name.split(".")[0] + ".py")
-    if quelle.is_file():
-        py_compile.compile(str(quelle), cfile=str(pyc), dfile=quelle.relative_to(wurzel).as_posix(), doraise=True,
+root, n = pathlib.Path(sys.argv[1]), 0
+for pyc in sorted(root.rglob("__pycache__/*.pyc")):
+    source = pyc.parent.parent / (pyc.name.split(".")[0] + ".py")
+    if source.is_file():
+        py_compile.compile(str(source), cfile=str(pyc), dfile=source.relative_to(root).as_posix(), doraise=True,
                            invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
         n += 1
     else:
@@ -161,8 +175,8 @@ print(n)
 """
 
 
-def formelprobe(pfad):
-    """Probebild für die Formelerkennung: ein Bruch mit Bruchstrich, wie ihn die Layout-Erkennung als Formel findet."""
+def formula_sample(path):
+    """Sample image for the formula recognition: a fraction with a fraction bar, which the layout detection finds as a formula."""
     import pymupdf
     doc = pymupdf.open()
     p = doc.new_page(width=300, height=110)
@@ -171,17 +185,15 @@ def formelprobe(pfad):
     p.insert_text((128, 52), "x² + 1", fontsize=16, fontname="tiro")
     p.draw_line((124, 60), (182, 60), width=0.9)
     p.insert_text((128, 80), "2x - 3", fontsize=16, fontname="tiro")
-    p.get_pixmap(dpi=300).save(str(pfad))
+    p.get_pixmap(dpi=300).save(str(path))
 
 
-def leserprobe(python, leser, bild, formelbild, tmp):
-    """Startet den Lesedienst des Folienmodus mit dem beigelegten Python so wie das Programm (folienmodus.PaddleDienst)
-    und lässt ihn eine Textzeile (bild) und eine Formel (formelbild) lesen – abgeschirmt vom Bau-Rechner: leeres
-    Benutzerprofil, im Suchpfad nur Windows, kein Netz (Proxy ins Leere). Was dem Ordner fehlt, fällt so hier auf und
-    nicht erst auf dem Zielrechner. Die Formel gehört dazu, weil die Formelerkennung manche Module (ftfy, wcwidth,
-    Codepages) erst beim Lesen der ersten Formel lädt: Nur was die Probe lädt, übersetzt PYC_FEST fest.
-    -> (gelesener Text, gelesene Formeln, Sekunden); bricht den Bau ab, wenn der Dienst nicht startet, keine Zeile oder
-    keine Formel liest."""
+def try_reader(python, reader, image, formula_image, tmp):
+    """Starts the PaddleOCR reader with the bundled Python the way the program does (folienmodus.PaddleDienst) and lets it read a line of text
+    (image) and a formula (formula_image), shielded from the build machine: empty user profile, only Windows on the search path, no network
+    (proxy to nowhere). Whatever the folder lacks shows up here and not on the target machine. The formula is part of it because the formula
+    recognition loads some modules (ftfy, wcwidth, code pages) only when it reads the first one: FIX_PYC only fixes what this trial loads.
+    -> (text read, formulas read, seconds); stops the build if the reader does not start or reads no line or no formula."""
     tmp.mkdir(parents=True, exist_ok=True)
     windows = os.environ.get("SystemRoot", r"C:\Windows")
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith((
@@ -190,222 +202,242 @@ def leserprobe(python, leser, bild, formelbild, tmp):
     env.update({"PATH": windows + r"\System32;" + windows, "TEMP": str(tmp), "TMP": str(tmp), "USERPROFILE": str(tmp),
                 "APPDATA": str(tmp), "LOCALAPPDATA": str(tmp), "HTTP_PROXY": "http://127.0.0.1:9",
                 "HTTPS_PROXY": "http://127.0.0.1:9", "ALL_PROXY": "http://127.0.0.1:9",
-                # wie folienmodus.PaddleDienst._start
+                # as in folienmodus.PaddleDienst._start
                 "PADDLE_PDX_CACHE_HOME": str(python.parent / "modelle"), "PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK": "True",
                 "OMP_WAIT_POLICY": "PASSIVE"})
     start = time.perf_counter()
     try:
-        anfragen = "".join(json.dumps(a) + "\n" for a in ({"bild": str(bild)}, {"formeln": str(formelbild)}))
-        lauf = subprocess.run([str(python), "-I", "-X", "utf8", str(leser)], input=anfragen,
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
-                              cwd=str(tmp), timeout=900)
-        antworten = [json.loads(z) for z in lauf.stdout.splitlines() if z.strip()]
-        meldungen = lauf.stderr
+        requests = "".join(json.dumps(a) + "\n" for a in ({"bild": str(image)}, {"formeln": str(formula_image)}))
+        run = subprocess.run([str(python), "-I", "-X", "utf8", str(reader)], input=requests,
+                             capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
+                             cwd=str(tmp), timeout=900)
+        answers = [json.loads(z) for z in run.stdout.splitlines() if z.strip()]
+        messages = run.stderr
     except (OSError, ValueError, subprocess.TimeoutExpired) as e:
-        antworten, meldungen = [], str(e)
-    vollstaendig = len(antworten) == 3 and antworten[0].get("bereit")
-    zeilen = antworten[1].get("zeilen") if vollstaendig else None
-    formeln = antworten[2].get("formeln") if vollstaendig else None
-    if not zeilen or not formeln:
-        sys.exit("Der beigelegte Lesedienst (PaddleOCR) startet nicht oder liest Zeile oder Formel nicht:\n"
-                 + "\n".join(str(a) for a in antworten) + "\n" + meldungen[-3000:])
-    return " ".join(z[0] for z in zeilen), " ".join(f[0] for f in formeln), time.perf_counter() - start
+        answers, messages = [], str(e)
+    complete = len(answers) == 3 and answers[0].get("bereit")
+    lines = answers[1].get("zeilen") if complete else None
+    formulas = answers[2].get("formeln") if complete else None
+    if not lines or not formulas:
+        sys.exit("The bundled reader (PaddleOCR) does not start or does not read the line or the formula:\n"
+                 + "\n".join(str(a) for a in answers) + "\n" + messages[-3000:])
+    return " ".join(z[0] for z in lines), " ".join(f[0] for f in formulas), time.perf_counter() - start
 
 
-def paddle_beilegen(app, work, bild):
-    """Legt PaddleOCR als Ordner "paddle" in den Programmordner app – fertig zum Benutzen, ohne Einrichtung:
-      python.exe, DLLs, Lib   die Python-Installation, aus der die Umgebung des Bau-Rechners erzeugt wurde (pyvenv.cfg),
-                              ohne STDLIB_OHNE; findet ihre Bibliothek neben sich und läuft deshalb von jedem Ort
-      python3xx._pth          macht dieses Python unabhängig vom Rechner: keine Umgebungsvariablen (PYTHONPATH,
-                              PYTHONHOME), keine Registry, keine Pakete aus dem Benutzerprofil
-      Lib\\site-packages       die Pakete der Umgebung (paddlepaddle, paddleocr und alles, wovon sie abhängen)
-      modelle                 der PaddleX-Speicher mit den Erkennungsmodellen (folienmodus zeigt PaddleX dorthin)
-      msvcp140.dll …          Visual-C++-Laufzeit neben python.exe, wo Windows sie vor System32 findet
-    bild: Probebild für den Lesedienst. -> Angaben für die Anleitungen"""
+def bundle_paddle(app, work, image):
+    """Puts PaddleOCR into the program folder app as the folder "paddle", ready to use without any setup:
+      python.exe, DLLs, Lib   the Python installation the build machine's environment was created from (pyvenv.cfg), without
+                              STDLIB_WITHOUT; it finds its library next to itself and therefore runs from anywhere
+      python3xx._pth          makes this Python independent of the machine: no environment variables (PYTHONPATH, PYTHONHOME),
+                              no registry, no packages from the user profile
+      Lib\\site-packages       the packages of the environment (paddlepaddle, paddleocr and everything they depend on)
+      modelle                 the PaddleX cache with the recognition models (folienmodus.py points PaddleX there)
+      msvcp140.dll …          Visual C++ runtime next to python.exe, where Windows finds it before System32
+    image: sample image for the reader."""
     cfg = dict((k.strip(), v.strip()) for k, v in (z.split("=", 1) for z in
                (PADDLE_ENV / "pyvenv.cfg").read_text(encoding="utf-8").splitlines() if "=" in z))
-    basis, ziel = Path(cfg["home"]), app / "paddle"
-    pakete = PADDLE_ENV / "Lib" / "site-packages"
-    kern = [p for p in basis.glob("python3*.dll") if p.stem != "python3"]
-    if not (basis / "python.exe").is_file() or len(kern) != 1 or not pakete.is_dir():
-        sys.exit(f"PaddleOCR-Umgebung unvollständig: {PADDLE_ENV} (Python dazu: {basis})")
-    speicher = Path(os.environ.get("PADDLE_PDX_CACHE_HOME") or Path.home() / ".paddlex") / "official_models"
-    modelle = sorted(p for p in speicher.iterdir()
-                     if p.is_dir() and p.name not in VL_MODELLE) if speicher.is_dir() else []
-    if not modelle:
-        sys.exit(f"Keine PaddleOCR-Modelle in {speicher} – einmal eine Datei im Folienmodus lesen, dann stehen sie dort.")
+    base, target = Path(cfg["home"]), app / "paddle"
+    packages = PADDLE_ENV / "Lib" / "site-packages"
+    core = [p for p in base.glob("python3*.dll") if p.stem != "python3"]
+    if not (base / "python.exe").is_file() or len(core) != 1 or not packages.is_dir():
+        sys.exit(f"PaddleOCR environment incomplete: {PADDLE_ENV} (its Python: {base})")
+    cache = Path(os.environ.get("PADDLE_PDX_CACHE_HOME") or Path.home() / ".paddlex") / "official_models"
+    models = sorted(p for p in cache.iterdir() if p.is_dir() and p.name not in VL_MODELS) if cache.is_dir() else []
+    if not models:
+        sys.exit(f'No PaddleOCR models in {cache}: read one file with accuracy "Best", then they are there.')
 
-    print("PaddleOCR beilegen: Python", cfg.get("version", "?"), "aus", basis)
-    ziel.mkdir()
-    for f in [basis / "python.exe", basis / "python3.dll", basis / "LICENSE.txt", *kern, *basis.glob("vcruntime140*.dll")]:
-        shutil.copy2(f, ziel)
-    shutil.copytree(basis / "DLLs", ziel / "DLLs",
-                    ignore=lambda _, namen: [n for n in namen if n.lower().startswith(DLLS_OHNE) or n.endswith(".ico")])
-    shutil.copytree(basis / "Lib", ziel / "Lib", ignore=lambda ordner, namen: [
-        n for n in namen if n == "__pycache__" or (Path(ordner) == basis / "Lib" and n in STDLIB_OHNE)])
-    shutil.copytree(pakete, ziel / "Lib" / "site-packages", ignore=shutil.ignore_patterns("__pycache__"))
-    (ziel / f"{kern[0].stem}._pth").write_text("DLLs\nLib\nLib\\site-packages\nimport site\n", encoding="ascii")
-    for m in modelle:                                  # ohne die Download-Vermerke von huggingface_hub
-        shutil.copytree(m, ziel / "modelle" / "official_models" / m.name,
+    print("Bundling PaddleOCR: Python", cfg.get("version", "?"), "from", base)
+    target.mkdir()
+    for f in [base / "python.exe", base / "python3.dll", base / "LICENSE.txt", *core, *base.glob("vcruntime140*.dll")]:
+        shutil.copy2(f, target)
+    shutil.copytree(base / "DLLs", target / "DLLs",
+                    ignore=lambda _, names: [n for n in names if n.lower().startswith(DLLS_WITHOUT) or n.endswith(".ico")])
+    shutil.copytree(base / "Lib", target / "Lib", ignore=lambda folder, names: [
+        n for n in names if n == "__pycache__" or (Path(folder) == base / "Lib" and n in STDLIB_WITHOUT)])
+    shutil.copytree(packages, target / "Lib" / "site-packages", ignore=shutil.ignore_patterns("__pycache__"))
+    (target / f"{core[0].stem}._pth").write_text("DLLs\nLib\nLib\\site-packages\nimport site\n", encoding="ascii")
+    for m in models:                                   # without the download notes of huggingface_hub
+        shutil.copytree(m, target / "modelle" / "official_models" / m.name,
                         ignore=shutil.ignore_patterns(".cache", ".gitattributes"))
-    # PaddleX legt diesen Ordner beim Start an (und beim ersten Probelauf unten "func_ret" und "locks"); liegen sie schon
-    # da, muss der Folienmodus im Programmordner nichts mehr anlegen (zip_pruefung.py: Ordner nach Läufen unverändert)
-    (ziel / "modelle" / "temp").mkdir()
-    laufzeit, fremd = laufzeit_dlls(ziel)
-    for dll in laufzeit:
-        shutil.copy2(dll, ziel)
-    print("  Laufzeit beigelegt:", ", ".join(d.name for d in laufzeit) or "keine")
-    if fremd:
-        print("  Hinweis: weder beigelegt noch in System32:", ", ".join(fremd))
+    # PaddleX creates this folder when it starts (and "func_ret" and "locks" during the first trial below); if they are already there, the
+    # program folder stays unchanged when PaddleOCR reads (zip_pruefung.py checks this)
+    (target / "modelle" / "temp").mkdir()
+    runtime, unknown = runtime_dlls(target)
+    for dll in runtime:
+        shutil.copy2(dll, target)
+    print("  Bundled runtime:", ", ".join(d.name for d in runtime) or "none")
+    if unknown:
+        print("  Note: neither bundled nor in System32:", ", ".join(unknown))
 
-    python, leser, formelbild = ziel / "python.exe", app / "quellcode" / "paddle_leser.py", work / "formelprobe.png"
-    formelprobe(formelbild)
-    # erster Start: Python übersetzt die Module
-    text, formel, dauer = leserprobe(python, leser, bild, formelbild, work / "probe1")
-    fest = subprocess.run([str(python), "-B", "-c", PYC_FEST, str(ziel)], check=True, capture_output=True, text=True)
-    vorher = {p for p in ziel.rglob("*")}
-    text2, formel2, dauer2 = leserprobe(python, leser, bild, formelbild, work / "probe2")  # wie auf dem Zielrechner
-    neu = sorted(str(p.relative_to(ziel)) for p in set(ziel.rglob("*")) - vorher)
-    if text2 != text or formel2 != formel or neu:
-        sys.exit(f"Der beigelegte Lesedienst läuft nicht stabil: {text!r} / {text2!r}, Formel {formel!r} / {formel2!r}; "
-                 f"neue Dateien: {neu[:10]}")
-    print(f"  Lesedienst gelesen: {text!r}, Formel {formel!r}  (Start und Lesung {dauer:.0f} s, mit "
-          f"{fest.stdout.strip()} übersetzten Modulen {dauer2:.0f} s)")
-
-    def version(paket):
-        return next((d.name[len(paket) + 1:-len(".dist-info")]
-                     for d in (ziel / "Lib" / "site-packages").glob(f"{paket}-*.dist-info")), "?")
-    return {"@PYTHON@": cfg.get("version", "3"), "@PADDLEOCR@": version("paddleocr"),
-            "@PADDLEPADDLE@": version("paddlepaddle"), "@MODELLE@": ", ".join(m.name for m in modelle),
-            "@LAUFZEIT@": ", ".join(d.name for d in [*laufzeit, *sorted(ziel.glob("vcruntime140*.dll"))]),
-            "@PADDLE_GB@": f"{sum(p.stat().st_size for p in ziel.rglob('*') if p.is_file()) / 2**30:.1f}".replace(".", ",")}
+    python, reader, formula_image = target / "python.exe", app / "quellcode" / "paddle_leser.py", work / "formula.png"
+    formula_sample(formula_image)
+    # first start: Python compiles the modules
+    text, formula, seconds = try_reader(python, reader, image, formula_image, work / "trial1")
+    fixed = subprocess.run([str(python), "-B", "-c", FIX_PYC, str(target)], check=True, capture_output=True, text=True)
+    before = {p for p in target.rglob("*")}
+    text2, formula2, seconds2 = try_reader(python, reader, image, formula_image, work / "trial2")  # as on the target machine
+    new = sorted(str(p.relative_to(target)) for p in set(target.rglob("*")) - before)
+    if text2 != text or formula2 != formula or new:
+        sys.exit(f"The bundled reader is not stable: {text!r} / {text2!r}, formula {formula!r} / {formula2!r}; "
+                 f"new files: {new[:10]}")
+    print(f"  The reader read {text!r}, formula {formula!r}  (start and reading {seconds:.0f} s, with "
+          f"{fixed.stdout.strip()} compiled modules {seconds2:.0f} s)")
 
 
-def feste_zip(ziel, app, pfade):
-    """ZIP mit fester Zeit und Reihenfolge: gleicher Inhalt ergibt Byte für Byte dieselbe Datei, also dieselbe Prüfsumme"""
-    with zipfile.ZipFile(ziel, "w", zipfile.ZIP_DEFLATED) as z:
-        for p in sorted(pfade, key=lambda p: p.relative_to(app).as_posix()):
+def paddle_facts(folder):
+    """Facts about the folder "paddle" for the manuals"""
+    def version(package):
+        return next((d.name[len(package) + 1:-len(".dist-info")]
+                     for d in (folder / "Lib" / "site-packages").glob(f"{package}-*.dist-info")), "?")
+    python = subprocess.run([str(folder / "python.exe"), "-I", "-B", "-c", "import sys; print(*sys.version_info[:3], sep='.')"], check=True,
+                            capture_output=True, text=True).stdout.strip()
+    return {"@PYTHON@": python, "@PADDLEOCR@": version("paddleocr"), "@PADDLEPADDLE@": version("paddlepaddle"),
+            "@MODELLE@": ", ".join(sorted(m.name for m in (folder / "modelle" / "official_models").iterdir())),
+            "@LAUFZEIT@": ", ".join(sorted(d.name for d in folder.glob("*.dll") if RUNTIME.match(d.name.lower())))}
+
+
+def fixed_zip(target, app, paths):
+    """ZIP with a fixed time and order: the same content gives the same file byte for byte, and so the same checksum"""
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in sorted(paths, key=lambda p: p.relative_to(app).as_posix()):
             i = zipfile.ZipInfo(p.relative_to(app).as_posix() + ("/" if p.is_dir() else ""), (2026, 1, 1, 0, 0, 0))
             i.compress_type, i.external_attr = zipfile.ZIP_DEFLATED, 0x10 if p.is_dir() else 0x20
             if p.is_dir():
                 z.writestr(i, b"")
             else:
-                with open(p, "rb") as quelle, z.open(i, "w") as f:
-                    shutil.copyfileobj(quelle, f, 1 << 20)
+                with open(p, "rb") as source, z.open(i, "w") as f:
+                    shutil.copyfileobj(source, f, 1 << 20)
 
 
-def inhalt(ordner):
-    """Alle Dateien und leeren Ordner darin"""
-    return [p for p in ordner.rglob("*") if p.is_file() or not any(p.iterdir())]
+def contents(folder):
+    """All files and empty folders in it"""
+    return [p for p in folder.rglob("*") if p.is_file() or not any(p.iterdir())]
 
 
-def teile_packen(app, zip_target):
-    """Folienmodus und Formeln einzeln, für teile.py: je eine ZIP neben zip_target und teile.json mit Adresse und Prüfsumme (im
-    Programmordner app und, für den nächsten Bau, hier). -> Inhalt von teile.json"""
-    modelle = app / "paddle" / "modelle" / "official_models"
-    formeln = [p for p in inhalt(app / "paddle") if p.relative_to(app / "paddle").parts[:2] == ("modelle", "official_models")
-               and p.relative_to(modelle).parts[0] in FORMEL_MODELLE]
-    folien = sorted(set(inhalt(app / "paddle")) - set(formeln))
-    bekannt = json.loads((HERE / "teile.json").read_text(encoding="utf-8")) if (HERE / "teile.json").is_file() else {}
-    neu = {}
-    for name, pfade in (("folien", folien), ("formeln", formeln)):
-        ziel = zip_target.with_name(f"{NAME}_teil_{name}.zip")
-        feste_zip(ziel, app, pfade)
-        with open(ziel, "rb") as f:
+def pack_parts(app, zip_target):
+    """PaddleOCR and the formulas separately, for teile.py: one ZIP each next to zip_target, and teile.json with address and checksum (in the
+    program folder app and, for the next build, here). -> content of teile.json"""
+    models = app / "paddle" / "modelle" / "official_models"
+    formulas = [p for p in contents(app / "paddle") if p.relative_to(app / "paddle").parts[:2] == ("modelle", "official_models")
+                and p.relative_to(models).parts[0] in FORMULA_MODELS]
+    paddle = sorted(set(contents(app / "paddle")) - set(formulas))
+    known = json.loads((HERE / "teile.json").read_text(encoding="utf-8")) if (HERE / "teile.json").is_file() else {}
+    parts = {}
+    for name, paths in (("folien", paddle), ("formeln", formulas)):
+        target = zip_target.with_name(f"{NAME}_teil_{name}.zip")
+        fixed_zip(target, app, paths)
+        with open(target, "rb") as f:
             sha = hashlib.file_digest(f, "sha256").hexdigest()
-        alt = bekannt.get(name, {})
-        gleich = alt.get("sha256") == sha
-        neu[name] = {"url": alt["url"] if gleich else f"{RELEASES}v{VERSION}/{ziel.name}", "groesse": ziel.stat().st_size, "sha256": sha,
-                     "platz": sum(p.stat().st_size for p in pfade if p.is_file())}
-        print(f"Teil {name}: {ziel.stat().st_size / 1e6:.0f} MB, {len(pfade)} Einträge, "
-              + ("unverändert, Adresse bleibt " if gleich else "neu, zum Release hochladen: ") + neu[name]["url"])
-    (HERE / "teile.json").write_text(json.dumps(neu, indent=1) + "\n", encoding="utf-8", newline="\n")
+        old = known.get(name, {})
+        same = old.get("sha256") == sha
+        parts[name] = {"url": old["url"] if same else f"{RELEASES}v{VERSION}/{target.name}", "groesse": target.stat().st_size, "sha256": sha,
+                       "platz": sum(p.stat().st_size for p in paths if p.is_file())}
+        print(f"Part {name}: {target.stat().st_size / 1e6:.0f} MB, {len(paths)} entries, "
+              + ("unchanged, keeps its address " if same else "new, upload it to the release: ") + parts[name]["url"])
+    (HERE / "teile.json").write_text(json.dumps(parts, indent=1) + "\n", encoding="utf-8", newline="\n")
     shutil.copy2(HERE / "teile.json", app)
-    return neu
+    return parts
 
 
-def installer(app, zip_target, plan, laengster):
-    """PDF-OCR_Setup.exe neben zip_target: das Programm ohne den Ordner "paddle"; plan: Angaben zu den beiden Teilen (teile.json)"""
-    kandidaten = [os.environ.get("ISCC"), shutil.which("ISCC"), *(Path(os.environ[p]) / "Inno Setup 7" / "ISCC.exe" for p in
+def download_parts(app, work):
+    """The folder "paddle" from the two parts of an earlier release (teile.json) instead of the build machine's environment.
+    -> content of teile.json"""
+    import teile
+    parts = teile.katalog()
+    for name, part in parts.items():
+        archive = work / f"{name}.zip"
+        teile.hole(part["url"], archive, part["groesse"], part["sha256"], lambda done: None, lambda: False)       # (stops if the checksum is wrong)
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(app)
+        archive.unlink()
+        print(f"Part {name}: downloaded and verified, {part['url']}")
+    shutil.copy2(HERE / "teile.json", app)
+    return parts
+
+
+def installer(app, zip_target, parts, longest):
+    """PDF-OCR_Setup.exe next to zip_target: the program without the folder "paddle"; parts: the two parts to download (teile.json)"""
+    candidates = [os.environ.get("ISCC"), shutil.which("ISCC"), *(Path(os.environ[p]) / "Inno Setup 7" / "ISCC.exe" for p in
                                                                   ("ProgramFiles", "ProgramFiles(x86)") if p in os.environ)]
-    iscc = next((k for k in kandidaten if k and Path(k).is_file()), None)
+    iscc = next((k for k in candidates if k and Path(k).is_file()), None)
     if not iscc:
-        sys.exit("Inno Setup 7 fehlt (ISCC.exe, siehe oben): die ZIP ist fertig, der Installer nicht gebaut")
-    werte = {"Version": VERSION, "Quelle": app, "Ziel": zip_target.parent, "Pfad": laengster, "Bild": HERE / "installer.png"}
-    for name, k in plan.items():
+        sys.exit("Inno Setup 7 is missing (ISCC.exe, see above): the ZIP is finished, the installer has not been built")
+    defines = {"Version": VERSION, "Quelle": app, "Ziel": zip_target.parent, "Pfad": longest, "Bild": HERE / "installer.png"}
+    for name, k in parts.items():
         n = name.capitalize()
-        werte |= {f"{n}Url": k["url"], f"{n}Groesse": k["platz"], f"{n}Sha": k["sha256"], f"{n}MB": round(k["groesse"] / 1e6)}
-    subprocess.run([str(iscc), "/Qp", *(f"/D{k}={v}" for k, v in werte.items()), str(HERE / "installer.iss")], check=True)
+        defines |= {f"{n}Url": k["url"], f"{n}Groesse": k["platz"], f"{n}Sha": k["sha256"], f"{n}MB": round(k["groesse"] / 1e6)}
+    subprocess.run([str(iscc), "/Qp", *(f"/D{k}={v}" for k, v in defines.items()), str(HERE / "installer.iss")], check=True)
     setup = zip_target.with_name(f"{NAME}_Setup.exe")
     print(f"Installer: {setup}  ({setup.stat().st_size / 1e6:.0f} MB)")
 
 
 def main():
-    schalter = [a for a in sys.argv[1:] if a.startswith("--")]
-    ziele = [a for a in sys.argv[1:] if not a.startswith("--")]
-    if set(schalter) - {"--nur-pruefwerkzeuge"} or len(ziele) > 1:
+    switches = [a for a in sys.argv[1:] if a.startswith("--")]
+    targets = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if set(switches) - {"--test-tools-only", "--download-parts"} or len(targets) > 1:
         sys.exit(__doc__)
-    zip_target = Path(ziele[0]) if ziele else HERE.parent / f"{NAME}_portable.zip"
-    if "--nur-pruefwerkzeuge" in schalter:
-        return pruefwerkzeuge_packen(zip_target)
-    if not (PADDLE_ENV / "pyvenv.cfg").is_file():
-        sys.exit(f"Die PaddleOCR-Umgebung {PADDLE_ENV} fehlt (paddle_einrichten.cmd richtet sie ein).")
+    download = "--download-parts" in switches
+    zip_target = Path(targets[0]) if targets else HERE.parent / f"{NAME}_portable.zip"
+    if "--test-tools-only" in switches:
+        return pack_test_tools(zip_target)
+    zip_target.parent.mkdir(parents=True, exist_ok=True)
+    if not download and not (PADDLE_ENV / "pyvenv.cfg").is_file():
+        sys.exit(f"The PaddleOCR environment {PADDLE_ENV} is missing: paddle_einrichten.cmd sets it up, --download-parts does without it.")
     work = Path(tempfile.mkdtemp(prefix="pdf-ocr-build-"))
-    print("Baue in", work)
+    print("Building in", work)
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed",
-                    "--name", NAME, "--icon", str(HERE / "pdf-ocr.ico"),
+                    "--name", NAME, "--icon", str(HERE / "pdf-ocr.ico"), "--version-file", str(version_info(work / "version.txt")),
                     "--distpath", str(work / "dist"), "--workpath", str(work / "build"),
                     "--specpath", str(work), "--exclude-module", "ocrmypdf",
                     "--exclude-module", "matplotlib", "--exclude-module", "IPython",
                     str(HERE / "pdf_ocr.py")], check=True)
     app = work / "dist" / NAME
-    # Stammzertifikate für teile.py (ein frisches Windows hat noch nicht alle)
-    zertifikate = PADDLE_ENV / "Lib" / "site-packages" / "certifi" / "cacert.pem"
-    if zertifikate.is_file():
-        shutil.copy2(zertifikate, app / "_internal")
+    # Root certificates for teile.py (a fresh Windows does not have all of them yet)
+    import certifi
+    shutil.copy2(certifi.where(), app / "_internal" / "cacert.pem")
 
-    # Tesseract (nur das Programm und die benötigten DLLs)
+    # Tesseract (only the program and the DLLs it needs)
     tdir = app / "tesseract"
     tdir.mkdir()
     shutil.copy2(TESS_DIR / "tesseract.exe", tdir)
     for dll in dll_closure(TESS_DIR / "tesseract.exe"):
         shutil.copy2(dll, tdir)
-    # Debug-Abschnitte entfernen und prüfen, dass Tesseract danach exakt gleich erkennt
-    probe = work / "probe.png"
+    # Remove debug sections and check that Tesseract still recognizes exactly the same
+    sample = work / "sample.png"
     import pymupdf
     page = pymupdf.open()
     p = page.new_page(width=300, height=80)
     p.insert_text((10, 45), "Prüfung: Größe 12,50 € – Straße", fontsize=16)
-    p.get_pixmap(dpi=300).save(str(probe))
-    before = tesseract_output(tdir, probe)
+    p.get_pixmap(dpi=300).save(str(sample))
+    before = tesseract_output(tdir, sample)
     backup = work / "tess_backup"
     shutil.copytree(tdir, backup)
     saved = sum(strip_debug_sections(f) for f in sorted(tdir.glob("*.dll")) + [tdir / "tesseract.exe"])
-    if saved and tesseract_output(tdir, probe) == before and before:
-        print(f"Debug-Abschnitte entfernt: {saved / 2**20:.0f} MB gespart, Erkennung unverändert")
+    if saved and tesseract_output(tdir, sample) == before and before:
+        print(f"Debug sections removed: {saved / 2**20:.0f} MB saved, same recognition")
     else:
-        print("Debug-Abschnitte NICHT entfernt (Ergebnis wich ab) – Originaldateien bleiben")
+        print("Debug sections NOT removed (the result differed), the original files stay")
         shutil.rmtree(tdir)
         shutil.copytree(backup, tdir)
     for doc in ("LICENSE", "AUTHORS", "README.md"):
         if (TESS_DIR / "doc" / doc).exists():
             shutil.copy2(TESS_DIR / "doc" / doc, tdir)
 
-    # OpenCV-Videomodul wird nicht gebraucht
+    # The video module of OpenCV is not needed
     for f in (app / "_internal" / "cv2").glob("opencv_videoio_ffmpeg*.dll"):
         f.unlink()
 
-    # Sprachdaten, Konfiguration, Wortlisten, Schrift, Symbol
+    # Language data, configuration, word lists, font, icon
     td = app / "tessdata"
     td.mkdir()
     for f in ("deu.traineddata", "osd.traineddata"):
         shutil.copy2(HERE / "tessdata" / f, td)
-    # Fraktur: genau das Modell, das die Erkennung nehmen würde (erstes vorhandene aus FRAKTUR_MODELLE)
-    fraktur = next((m for m in FRAKTUR_MODELLE if (HERE / "tessdata" / f"{m}.traineddata").exists()), None)
+    # Fraktur: exactly the model the recognition would take (the first of FRAKTUR_MODELS that is there)
+    fraktur = next((m for m in FRAKTUR_MODELS if (HERE / "tessdata" / f"{m}.traineddata").exists()), None)
     if fraktur:
         shutil.copy2(HERE / "tessdata" / f"{fraktur}.traineddata", td)
-    print("Fraktur-Modell:", fraktur or "keines")
-    # Schnell-Modus: ganzzahlige Fassung desselben Modells (combine_tessdata -c macht daraus int8-Gewichte)
+    print("Fraktur model:", fraktur or "none")
+    # Fast mode: integer version of the same model (combine_tessdata -c turns it into int8 weights)
     shutil.copy2(HERE / "tessdata" / "deu.traineddata", td / "deu_int.traineddata")
     subprocess.run([str(TESS_DIR / "combine_tessdata.exe"), "-c", str(td / "deu_int.traineddata")],
                    check=True, capture_output=True)
@@ -419,37 +451,42 @@ def main():
         shutil.copy2(HERE / f, app / "quellcode")
 
     shutil.copy2(HERE / "grafikkarte_versionen.txt", app)
-    werte = paddle_beilegen(app, work, probe)
-    plan = teile_packen(app, zip_target)
-    dateien = [p for p in app.rglob("*") if p.is_file()]
-    size = sum(p.stat().st_size for p in dateien)
-    laengster = max(len(str(p.relative_to(app))) for p in dateien)
-    werte |= {"@VERSION@": VERSION, "@PFAD@": str(laengster), "@FOLIEN_LADEN@": f"{plan['folien']['groesse'] / 1e6:.0f} MB",
-              "@FORMELN_LADEN@": f"{plan['formeln']['groesse'] / 1e6:.0f} MB"}
+    if download:
+        parts = download_parts(app, work)
+    else:
+        bundle_paddle(app, work, sample)
+        parts = pack_parts(app, zip_target)
+    files = [p for p in app.rglob("*") if p.is_file()]
+    size = sum(p.stat().st_size for p in files)
+    longest = max(len(str(p.relative_to(app))) for p in files)
+    values = paddle_facts(app / "paddle") | {
+        "@VERSION@": VERSION, "@PFAD@": str(longest), "@FOLIEN_LADEN@": f"{parts['folien']['groesse'] / 1e6:.0f} MB",
+        "@FORMELN_LADEN@": f"{parts['formeln']['groesse'] / 1e6:.0f} MB"}
     for name in ("LIESMICH.txt", "README.txt", "LICENSES.txt"):
         text = (HERE / "docs" / name).read_text(encoding="utf-8")
-        for platzhalter, wert in werte.items():
-            text = text.replace(platzhalter, wert)
+        for placeholder, value in values.items():
+            text = text.replace(placeholder, value)
         if rest := re.findall(r"@[A-Z_]+@", text):
-            sys.exit(f"{name}: Platzhalter nicht ersetzt: {sorted(set(rest))}")
+            sys.exit(f"{name}: placeholders not replaced: {sorted(set(rest))}")
         (app / name).write_text(text, encoding="utf-8-sig", newline="\r\n")
 
-    # ZIP (auch leere Ordner: paddle\modelle\temp)
+    # ZIP (including empty folders: paddle\modelle\temp)
     if zip_target.exists():
         zip_target.unlink()
     with zipfile.ZipFile(zip_target, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for p in sorted(app.rglob("*")):
             if p.is_file() or not any(p.iterdir()):
                 z.write(p, Path(NAME) / p.relative_to(app))
-    print(f"Fertig: {zip_target}  ({zip_target.stat().st_size / 2**20:.0f} MB gepackt, "
-          f"{size / 2**20:.0f} MB entpackt, {len(dateien) + 3} Dateien, längster Pfad im Ordner {laengster} Zeichen)")
-    installer(app, zip_target, plan, laengster)
-    pruefwerkzeuge_packen(zip_target)
-    print("Ordner:", app)
+    print(f"Done: {zip_target}  ({zip_target.stat().st_size / 2**20:.0f} MB packed, "
+          f"{size / 2**20:.0f} MB unpacked, {len(files) + 3} files, longest path in the folder {longest} characters)")
+    installer(app, zip_target, parts, longest)
+    if (HERE / "test").is_dir():
+        pack_test_tools(zip_target)
+    print("Folder:", app)
 
 
-def pruefwerkzeuge_packen(zip_target):
-    """Die Prüfwerkzeuge als eigene ZIP neben zip_target (nicht Teil des Programms): entpackt als Ordner "test" neben
+def pack_test_tools(zip_target):
+    """The test tools as a separate ZIP next to zip_target (not part of the program): unpacked as the folder "test" next to
     PDF-OCR.exe."""
     test_zip = zip_target.with_name(zip_target.stem.split("_portable")[0] + "_test.zip")
     tests = sorted(f for f in (HERE / "test").iterdir()
@@ -457,7 +494,7 @@ def pruefwerkzeuge_packen(zip_target):
     with zipfile.ZipFile(test_zip, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for f in tests:
             z.write(f, Path("test") / f.name)
-    print(f"Prüfwerkzeuge: {test_zip}  ({len(tests)} Dateien)")
+    print(f"Test tools: {test_zip}  ({len(tests)} files)")
 
 
 if __name__ == "__main__":

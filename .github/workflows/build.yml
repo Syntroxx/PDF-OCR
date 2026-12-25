@@ -1,0 +1,54 @@
+# Builds PDF-OCR_Setup.exe and PDF-OCR_portable.zip from this source code, for every version tag or by hand (Actions → Build → Run workflow).
+# All tools and packages are pinned by version and checksum. The finished files are under "Artifacts" of the run, their checksums in its summary.
+name: Build
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    name: Setup and portable version
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1            # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0        # v7.1.0
+        with:
+          python-version: "3.12.10"
+      - name: Install Tesseract and Inno Setup
+        shell: pwsh
+        run: |
+          function Get-Checked($url, $sha256, $file) {
+            Invoke-WebRequest $url -OutFile $file
+            if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $sha256) { throw "Wrong checksum: $url" }
+          }
+          Get-Checked https://github.com/UB-Mannheim/tesseract/releases/download/v5.4.0.20240606/tesseract-ocr-w64-setup-5.4.0.20240606.exe c885fff6998e0608ba4bb8ab51436e1c6775c2bafc2559a19b423e18678b60c9 $env:RUNNER_TEMP/tesseract.exe
+          Get-Checked https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe 8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0 $env:RUNNER_TEMP/innosetup.exe
+          Start-Process $env:RUNNER_TEMP/tesseract.exe /S -Wait
+          Start-Process $env:RUNNER_TEMP/innosetup.exe "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/ALLUSERS" -Wait
+      - name: Install Python packages
+        run: python -m pip install --require-hashes --only-binary :all: -r build_requirements.txt
+      - name: Build
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: python -X utf8 build_portable.py --download-parts "${{ runner.temp }}/out/PDF-OCR_portable.zip"
+      - name: Checksums
+        shell: pwsh
+        run: |
+          $lines = Get-ChildItem $env:RUNNER_TEMP/out -File | ForEach-Object { "| $($_.Name) | $([math]::Round($_.Length / 1MB)) MB | $((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower()) |" }
+          @("| File | Size | SHA-256 |", "|---|---|---|") + $lines | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9      # v7.0.2
+        with:
+          path: ${{ runner.temp }}/out/PDF-OCR_Setup.exe
+          archive: false
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9      # v7.0.2
+        with:
+          path: ${{ runner.temp }}/out/PDF-OCR_portable.zip
+          archive: false
+          if-no-files-found: error
