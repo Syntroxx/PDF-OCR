@@ -3,7 +3,7 @@
   paddleocr  accuracy "Best": PaddleOCR with its own Python (folder "paddle")
   formulas   recognize formulas: two models in paddle\\modelle\\official_models (needs "paddleocr")
   vl         handwriting with a graphics card: PaddlePaddle for CUDA, Qwen and llama.cpp (folder "paddle_gpu", needs "paddleocr")
-  hw         handwriting without one: GLM-OCR and llama.cpp (folder "handschrift", needs "paddleocr")
+  hw         GLM-OCR and llama.cpp (folder "handschrift", needs "paddleocr"): handwriting and formulas without such a card, only formulas next to Qwen
 
 paddleocr and formulas are chosen in the installer (installer.iss) or later in the settings (pdf_ocr.py); the portable ZIP contains them.
 The program itself always downloads vl and hw. Without a window:  PDF-OCR.exe --download paddleocr formulas vl

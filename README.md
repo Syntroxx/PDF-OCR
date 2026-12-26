@@ -14,7 +14,7 @@ the text. The pages look the same as before.
 - **Easy to check:** the window shows every page with the recognized words and their text.
 - **Formulas** become readable text such as `√(5² + 2²) = √29`.
 - **Handwriting** on any PC, also in tables (optional): the Qwen vision model on an NVIDIA graphics card, otherwise the smaller
-  GLM-OCR, which then also reads the formulas.
+  GLM-OCR. For formulas, GLM-OCR is the best reader on any PC.
 - User interface in English and German.
 
 ## Install
@@ -62,7 +62,7 @@ All options are listed in the [manual](docs/README.txt).
 On Windows with Python 3.12 (64-bit):
 
 1. `pip install --require-hashes -r build_requirements.txt`
-2. Install Tesseract 5 ([UB Mannheim build](https://github.com/UB-Mannheim/tesseract/wiki)) and
+2. Install [Tesseract 5.5.6](https://github.com/tesseract-ocr/tesseract/releases/tag/5.5.6) and
    [Inno Setup 7](https://jrsoftware.org/isinfo.php).
 3. `python build_portable.py --download-parts` creates `PDF-OCR_portable.zip` and `PDF-OCR_Setup.exe` next to the project folder.
 

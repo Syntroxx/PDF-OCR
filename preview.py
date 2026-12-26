@@ -15,6 +15,7 @@ from PIL import Image, ImageTk
 
 import widgets as ui
 from language import T, Tn
+from readers import good_pages
 
 
 def ocr_words_of(page):
@@ -233,7 +234,7 @@ class Preview(tk.Frame):
             position = self.position()
         try:
             with pymupdf.open(pdf) as doc:
-                sizes = None if doc.needs_pass else [(s.rect.width, s.rect.height) for s in doc]
+                sizes = None if doc.needs_pass else self._sizes_of(doc)
         except Exception:                                       # noqa: BLE001 – damaged, deleted, locked, not a PDF
             sizes = []
         if not sizes:
@@ -252,6 +253,12 @@ class Preview(tk.Frame):
             self.rule.pack(fill="x", before=self.body)
         self._show_text_panel()
         self._arrange(position or (0, 0.0))
+
+    @staticmethod
+    def _sizes_of(doc):
+        """Width and height of every page in points; a page that cannot be loaded stays empty and gets the size of another. [] if none can be loaded"""
+        sizes = {i: (page.rect.width, page.rect.height) for i, page in good_pages(doc)}
+        return [sizes.get(i) or next(iter(sizes.values())) for i in range(len(doc))] if sizes else []
 
     def position(self, y=0):
         """What can be seen y pixels below the upper edge: (page, share of its height)"""

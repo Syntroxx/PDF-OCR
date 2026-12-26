@@ -1,8 +1,8 @@
 """Builds PDF-OCR: PDF-OCR_portable.zip (the program with PaddleOCR and formulas, just unpack it) and PDF-OCR_Setup.exe (installer).
 
 Usage:  python build_portable.py [--download-parts | --test-tools-only] [ZIP target]
-Needed on the build machine: Python 3.12 with the packages from build_requirements.txt (pinned versions with checksums), an installed
-Tesseract (C:\\Program Files\\Tesseract-OCR), Inno Setup 7 for the installer (ISCC.exe named by the environment variable ISCC, in
+Needed on the build machine: Python 3.12 with the packages from build_requirements.txt (pinned versions with checksums), Tesseract 5.5.6
+(installed in C:\\Program Files\\Tesseract-OCR, or the folder named by the environment variable TESSERACT_DIR), Inno Setup 7 for the installer (ISCC.exe named by the environment variable ISCC, in
 C:\\Program Files or on the search path). The target machine needs none of this.
 
 PaddleOCR (accuracy "Best") goes into its own folder "paddle" next to the .exe, not into it: a portable Python with the packages of the
@@ -35,7 +35,7 @@ from pathlib import Path
 import pefile
 
 HERE = Path(__file__).resolve().parent
-TESS_DIR = Path(r"C:\Program Files\Tesseract-OCR")
+TESS_DIR = Path(os.environ.get("TESSERACT_DIR") or r"C:\Program Files\Tesseract-OCR")
 FRAKTUR_MODELS = ("frak2021", "german_print", "deu_latf")   # as in engine.py (without loading it)
 VERSION = re.search(r'^__version__ = "(\d+\.\d+\.\d+)"', (HERE / "pdf_ocr.py").read_text(encoding="utf-8"),
                     re.M)[1]                                  # as pdf_ocr.__version__ (without loading it)
@@ -419,7 +419,7 @@ def main():
         print("Debug sections NOT removed (the result differed), the original files stay")
         shutil.rmtree(tdir)
         shutil.copytree(backup, tdir)
-    for doc in ("LICENSE", "AUTHORS", "README.md"):
+    for doc in ("LICENSE", "AUTHORS", "README.md", "sbom.spdx.json"):
         if (TESS_DIR / "doc" / doc).exists():
             shutil.copy2(TESS_DIR / "doc" / doc, tdir)
 

@@ -3,7 +3,7 @@ finds the text blocks of a page on the processor, GLM-OCR (0.9 billion parameter
 is able to (via Vulkan, including one built into the processor), otherwise on the processor. The trial during setup has recorded in geraet.json
 which one it is.
 
-Usage:    python hw_reader.py FOLDER THREADS [--probe]
+Usage:    python hw_reader.py FOLDER THREADS [--probe | --layout-gpu]
           FOLDER: llama-server.exe, GLM-OCR as GGUF, its vision part (mmproj…) and layout\\ with the layout model
 Protocol as in vl_reader.py, one line of JSON per request and answer:
           {"layout": "page.png"}                          -> {"id": n, "blocks": [[kind, [x0, y0, x1, y1]], …]}
@@ -12,6 +12,7 @@ Protocol as in vl_reader.py, one line of JSON per request and answer:
                                                              Once with "fell_back": true if the graphics unit failed and the processor continues
           {"formulas": "page.png"}                        -> {"formulas": [[LaTeX, score, [x0, y0, x1, y1]], …]} as from paddle_reader.py: the same model finds the formulas,
                                                              GLM-OCR reads them (2026-12-25: 0.5 to 3 instead of 10 seconds per formula, better on scans and handwriting)
+With --layout-gpu (readers.FormulaServiceGLM, in the environment paddle_gpu), the layout model runs on the NVIDIA graphics card.
 With --probe (modules.py): read a sample image on the processor and the graphics unit, choose the device, report {"probe": text, "device": …}
 and end (return code 0, or {"error": …} and 1 after an error)."""
 import collections
@@ -95,6 +96,30 @@ def blocks_from(boxes):
     return sorted(out, key=lambda x: (x[1][1], x[1][0]))
 
 
+def load_layout():
+    """The layout model. On the processor with oneDNN: the same boxes (8 pages: at most 0.01 pixels apart) in half the computing time, a page in 1 instead
+    of 3 seconds. The placement pass is turned off as in paddle_reader.py; if oneDNN does not work on this computer, it goes without."""
+    options = dict(model_name=LAYOUT, model_dir="layout", threshold=THRESHOLD)
+    if "--layout-gpu" in sys.argv[3:]:
+        return LayoutDetection(device="gpu:0", **options)
+    import paddle.inference as paddle_inference
+    create_predictor = paddle_inference.create_predictor
+
+    def without_placement(config):
+        config.delete_pass("onednn_placement_pass")
+        return create_predictor(config)
+    try:
+        paddle_inference.create_predictor = without_placement
+        model = LayoutDetection(device="cpu", cpu_threads=int(THREADS), enable_mkldnn=True, mkldnn_cache_capacity=1, **options)
+        model.predict(np.full((400, 300, 3), 255, np.uint8), layout_nms=True)
+        return model
+    except Exception as e:                                      # noqa: BLE001
+        print("oneDNN:", e)
+    finally:
+        paddle_inference.create_predictor = create_predictor
+    return LayoutDetection(device="cpu", cpu_threads=int(THREADS), enable_mkldnn=False, **options)
+
+
 transcriber = None
 try:
     from transcriber import Transcriber, environment
@@ -103,7 +128,7 @@ try:
     import numpy as np
     from paddleocr import LayoutDetection
     os.chdir(FOLDER)                                            # PaddlePaddle does not find the model if the path contains umlauts: path from here on
-    layout = LayoutDetection(model_name=LAYOUT, model_dir="layout", device="cpu", threshold=THRESHOLD, cpu_threads=int(THREADS), enable_mkldnn=False)
+    layout = load_layout()
     transcriber.wait_ready()
 except Exception as e:                                          # noqa: BLE001
     send({"error": f"GLM-OCR: {type(e).__name__}: {e}"[:500]})

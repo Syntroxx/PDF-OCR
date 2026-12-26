@@ -5,8 +5,8 @@ PDF-OCR is licensed under the GNU AGPL-3.0, because it uses PyMuPDF. If you pass
 code; it is in the folder "source".
 
 In the program
-  Tesseract OCR 5 (Apache-2.0), Windows build by UB Mannheim, with Leptonica and further libraries: see tesseract\LICENSE and
-    tesseract\AUTHORS
+  Tesseract OCR 5 (Apache-2.0), Windows build of the project, with Leptonica and further libraries: see tesseract\LICENSE,
+    tesseract\AUTHORS and tesseract\sbom.spdx.json
   Tesseract models "deu" and "osd" from tessdata_best (Apache-2.0); "deu_int" is the same model with integer weights
   Fraktur model "frak2021" by Stefan Weil, Mannheim University Library (CC0 1.0): https://doi.org/10.5281/zenodo.10125246
   Word lists from the Tesseract models (Apache-2.0)

@@ -10,9 +10,10 @@ If a module is missing (PaddleOCR, formulas, handwriting), the setting that need
 The texts here are in English and go through T() (language.py, German in texts_de.py).
 """
 
-__version__ = "2.7.0"      # MAJOR.MINOR.PATCH; build_portable.py puts it into the manuals
+__version__ = "2.8.0"      # MAJOR.MINOR.PATCH; build_portable.py puts it into the manuals
 
 import atexit
+import contextlib
 import ctypes
 import gc
 import json
@@ -113,7 +114,9 @@ def load_settings():
 
 def save_settings(s):
     try:
-        SETTINGS_FILE.write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding="utf-8")
+        new = SETTINGS_FILE.with_suffix(".new")         # first complete, then in place: a crash in between does not cost the settings
+        new.write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(new, SETTINGS_FILE)
         SETTINGS_FILE.with_name("einstellungen.json").unlink(missing_ok=True)
     except OSError:
         pass                                            # write-protected stick, for example
@@ -140,14 +143,40 @@ def on_screen(geometry):
 
 def remove_stale_workdirs(days=7):
     """Remove temporary folders left behind by a program that crashed or was killed, after a week
-    (a program that ends normally cleans up its own folder)."""
+    (a program that ends normally cleans up its own folder). One that has been open for that long keeps its folder: it holds IN_USE open."""
     cutoff = time.time() - days * 86400
     for d in Path(tempfile.gettempdir()).glob("pdf-ocr-*"):
         try:
             if d.is_dir() and d.stat().st_mtime < cutoff:
+                (d / IN_USE).unlink(missing_ok=True)       # Windows refuses while the other program is running
                 shutil.rmtree(d, ignore_errors=True)
         except OSError:
             pass
+
+
+IN_USE = "in_use"
+
+
+@contextlib.contextmanager
+def awake():
+    """Windows does not go to sleep while this runs (a long recognition, a download); the screen may still turn off. Counts for the calling thread."""
+    state = ctypes.windll.kernel32.SetThreadExecutionState
+    state(0x80000001)                                       # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+    try:
+        yield
+    finally:
+        state(0x80000000)
+
+
+def copy_over(source, target):
+    """Copy a file to target, which may exist: it is only replaced when the copy is complete (a full disk would otherwise destroy it)"""
+    part = target.with_name(target.name + ".part")
+    try:
+        shutil.copyfile(source, part)
+        os.replace(part, target)
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
 
 
 def clear_away(folder, seconds=15):
@@ -248,7 +277,7 @@ STATUS_TEXT = {WAITING: "waiting", FAILED: "Error", CANCELLED: "canceled"}
 STATUS_ICON = {WAITING: "wait", RUNNING: "run", DONE: "done", FAILED: "fail", CANCELLED: "cancel"}
 # What is noticeable about a finished result (item["note"])
 ALREADY_SEARCHABLE, NO_TEXT, WARNING = "searchable", "empty", "warning"
-MODULE_NAMES = {"paddleocr": "PaddleOCR", "formulas": "Formula recognition", "vl": "Handwriting recognition", "hw": "Handwriting recognition"}        # modules in the status bar and in notices
+MODULE_NAMES = {"paddleocr": "PaddleOCR", "formulas": "Formula recognition", "vl": "Handwriting recognition", "hw": "GLM-OCR"}        # modules in the status bar and in notices
 RING_MS = 350                   # the progress ring follows a newly reported state for this long
 DETAILS_HEIGHT = 200             # height of the opened details (points)
 
@@ -316,7 +345,8 @@ class App(tk.Tk):
         self.items = {}                 # iid -> dict(src, rel, pages, status, result, words, secs, exported, …)
         remove_stale_workdirs()
         self.workdir = Path(tempfile.mkdtemp(prefix="pdf-ocr-"))
-        atexit.register(clear_away, self.workdir)
+        self.in_use = open(self.workdir / IN_USE, "w", encoding="ascii")       # noqa: SIM115 – open until the end, see remove_stale_workdirs
+        atexit.register(lambda: (self.in_use.close(), clear_away(self.workdir)))
         (self.workdir / "tmp").mkdir()
         self.running = False
         self.progress_text, self.activity, self.activity_name = "", [], ""   # for the status bar and the details
@@ -607,13 +637,14 @@ class App(tk.Tk):
         """Which modules are there (…_ok), which can be downloaded (missing)?"""
         self.paddle_ok, self.paddle_why = readers.available()
         self.formulas_ok = self.paddle_ok and readers.formulas_available()
-        self.glm_formulas = self.paddle_ok and readers.glm_available()     # GLM-OCR also reads the formulas: the module for them is not needed
+        self.glm_formulas = self.paddle_ok and readers.hw_folder() is not None     # GLM-OCR also reads the formulas: the module for them is not needed
         qwen = self.paddle_ok and readers.vl_available() and readers.qwen() is not None
         glm = self.paddle_ok and readers.hw_folder() is not None
         self.writer = "Qwen" if qwen else "GLM-OCR" if glm else ""        # who reads handwriting: on the graphics card or on the processor
         self.vl_ok = bool(self.writer)
         there, nvidia = {"paddleocr": self.paddle_ok, "formulas": self.formulas_ok, "vl": qwen, "hw": glm}, readers.has_nvidia()
-        self.missing = [n for n in modules.NAMES if not there[n] and modules.downloadable(n) and n != ("hw" if nvidia else "vl")]
+        self.missing = [n for n in modules.NAMES if not there[n] and modules.downloadable(n) and (nvidia or n != "vl")]
+        self.nvidia = nvidia                                    # GLM-OCR is then only for formulas: offered under "Modules", not under "Recognition"
 
     def download_state(self, name):
         """Line below the setting for a missing module: what turning it on does, or how far the download is"""
@@ -760,7 +791,8 @@ class App(tk.Tk):
 
         def work():
             try:
-                modules.download(name, notify, cancelled.is_set)
+                with awake():
+                    modules.download(name, notify, cancelled.is_set)
                 reason = ""
             except modules.Cancelled:
                 reason = None
@@ -794,9 +826,12 @@ class App(tk.Tk):
                                        actions=[(T("Settings"), lambda: self.show_setting("recognition"))])
             else:                                           # there: the switch for downloading becomes the real one
                 self.module_sizes.clear()
+                formulas_before = self.formulas_ok
                 self._check_modules()
-                if name != "paddleocr":                        # (for "paddleocr" the choice is already "Best")
-                    {"formulas": self.var_formulas, "vl": self.var_vl, "hw": self.var_vl}[name].set(True)
+                if name == "formulas" or name == "hw" and (self.writer == "Qwen" or not formulas_before):      # next to Qwen, GLM-OCR only reads formulas
+                    self.var_formulas.set(True)
+                if name == "vl" or name == "hw" and self.writer == "GLM-OCR":      # (for "paddleocr" the choice is already "Best")
+                    self.var_vl.set(True)
                 self.store_settings()
                 self.notice.show(T("{module} is downloaded and will be used from now on.", module=T(MODULE_NAMES[name])))
                 ui.crossfade(self, lambda: self._rebuild(ui.IS_DARK))
@@ -1026,6 +1061,9 @@ class App(tk.Tk):
         if self.running:
             return
         away = self.file_list.selection()
+        unexported = [i for i in away if self.items[i]["status"] == DONE and not self.items[i]["exported"]]
+        if unexported and not messagebox.askyesno(T("Remove from the list?"), unexported_text(len(unexported)) + " " + T("Remove anyway?")):
+            return
         if away:
             rest = [i for i in self.file_list.order if i not in away]
             next_one = next((i for i in rest if self.file_list.order.index(i) > self.file_list.order.index(away[0])), rest[-1] if rest else None)
@@ -1441,6 +1479,10 @@ class App(tk.Tk):
 
     def worker(self, todo, opts, save=None):
         """Recognition in the background. save: suffix for saving automatically next to the original (None: off)."""
+        with awake():
+            self._read_all(todo, opts, save)
+
+    def _read_all(self, todo, opts, save):
         total = sum(self.items[i]["pages"] or 1 for i in todo)
         done_before, ok, failed = 0, 0, 0
         unsaved, saved_files = [], []
@@ -1567,7 +1609,7 @@ class App(tk.Tk):
         try:
             for iid, target in targets:
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(self.items[iid]["result"], target)
+                copy_over(self.items[iid]["result"], target)
                 self.set_item(iid, exported=True)
                 self.log(T("Exported: {path}", path=target) + "\n")
         except OSError as e:
@@ -1670,7 +1712,7 @@ def batch(output_folder, files, accuracy="normal", fraktur="auto", formulas=Fals
     ok = True
     named = [output_folder / (Path(f).stem + "_OCR.pdf") for f in files]
     targets = unique(named)
-    with open(output_folder / T("pdf-ocr-log.txt"), "a", encoding="utf-8") as log, engine.ReadingSession() as session:
+    with awake(), open(output_folder / T("pdf-ocr-log.txt"), "a", encoding="utf-8") as log, engine.ReadingSession() as session:
         for f, target, plain in zip(files, targets, named):
             log.write(f"{f}\n")
             if target != plain:

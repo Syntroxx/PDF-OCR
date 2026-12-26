@@ -36,10 +36,12 @@ class Worker:
     If it cannot be started at all, recognition runs here in this process.
     tmp: folder for its temporary files (images of the pages). If it is killed, it does not remove them itself; whoever created the folder then
     deletes them."""
+    CANCEL_WITHIN = 15                                          # seconds after which a cancelled process is killed
 
     def __init__(self, tmp=None):
         self.environment = dict(os.environ, **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(tmp))) if tmp else None
         self.proc, self.here, self.session = None, False, None
+        self.job = None                                         # stands for the file being read
         self.cancelled, self.lock = threading.Event(), threading.Lock()
 
     def start(self):
@@ -62,6 +64,7 @@ class Worker:
         """Like engine.process_pdf; blocks until the file is finished. OcrError and Unexpected as there, even if the process fails."""
         self.start()
         if not self.here:
+            self.job = object()
             try:
                 self._send(read=[str(src), str(dst)], opts=opts, language=language.active_language())
                 if self.cancelled.is_set():                       # came just now; otherwise the job would have cancelled it out
@@ -82,6 +85,8 @@ class Worker:
                         raise Unexpected(m["error"], m["trace"]) if m["trace"] else engine.OcrError(m["error"])
             except (OSError, ValueError):                       # connection lost
                 pass
+            finally:
+                self.job = None
             came_up, self.proc = self.proc.ready, None
             if came_up or self.cancelled.is_set():
                 raise engine.OcrError(T("Canceled") if self.cancelled.is_set() else T("Recognition ended unexpectedly."))
@@ -103,6 +108,16 @@ class Worker:
     def cancel(self):
         self.cancelled.set()
         self._try_send(cancel=True)
+        if self.job:
+            brake = threading.Timer(self.CANCEL_WITHIN, self._kill_stuck, (self.job,))
+            brake.daemon = True
+            brake.start()
+
+    def _kill_stuck(self, job):
+        """The process is still at the file that was cancelled: drawing a damaged page, for example, cannot be interrupted"""
+        proc = self.proc
+        if self.job is job and proc is not None:
+            proc.kill()                                         # read() notices the end of the output; the next run gets a new process
 
     def _try_send(self, **message):
         proc = self.proc

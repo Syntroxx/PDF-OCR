@@ -63,6 +63,9 @@ DE = {
     "Handwriting recognition with Qwen": "Handschrifterkennung mit Qwen",
     "Reads handwriting on the NVIDIA graphics card. Needs PaddleOCR.": "Liest Handschrift auf der NVIDIA-Grafikkarte. Braucht PaddleOCR.",
     "Handwriting recognition with GLM-OCR": "Handschrifterkennung mit GLM-OCR",
+    "Formula recognition with GLM-OCR": "Formelerkennung mit GLM-OCR",
+    "Reads formulas faster and more accurately than the module “Formula recognition”. Needs PaddleOCR.":
+        "Liest Formeln schneller und genauer als das Modul „Formelerkennung“. Braucht PaddleOCR.",
     "Reads handwriting and formulas even without an NVIDIA graphics card. Needs PaddleOCR.": "Liest Handschrift und Formeln auch ohne NVIDIA-Grafikkarte. Braucht PaddleOCR.",
     "Download": "Laden",
     "installed": "geladen",
@@ -204,6 +207,7 @@ DE = {
     "Skipped {n} files: earlier results or already in the list": "{n} Dateien übersprungen: frühere Ergebnisse oder schon in der Liste",
     "Add anyway": "Trotzdem hinzufügen",
     "Remove all?": "Alle entfernen?",
+    "Remove from the list?": "Aus der Liste entfernen?",
     "One result has not been exported yet and will be lost.": "Ein Ergebnis wurde noch nicht exportiert und geht verloren.",
     "{n} results have not been exported yet and will be lost.": "{n} Ergebnisse wurden noch nicht exportiert und gehen verloren.",
     "Remove anyway?": "Trotzdem entfernen?",
@@ -329,6 +333,7 @@ DE = {
     "Page {page}: {n} word ({how})": "Seite {page}: {n} Wort ({how})",
     "Page {page}: {n} words ({how})": "Seite {page}: {n} Wörter ({how})",
     "Computing time by stage (parallel pages added up): {times}": "Rechenzeit nach Stufen (parallele Seiten addiert): {times}",
+    "{k} of {n} pages show only real text, there is nothing to recognize": "{k} von {n} Seiten zeigen nur echten Text, dort gibt es nichts zu erkennen",
     "PaddleOCR not needed on {k} of {n} pages (no image with content of its own)":
         "PaddleOCR nicht nötig auf {k} von {n} Seiten (kein Bild mit eigenem Inhalt)",
     "{k} of {n} pages have the same images as an earlier one and were not read again":
@@ -353,6 +358,8 @@ DE = {
         "ACHTUNG: Die alte Textebene ließ sich nicht entfernen ({error}). Text kann doppelt vorkommen.",
     "WARNING: Not enough memory for page {page}, it is read at half resolution.":
         "ACHTUNG: Zu wenig Arbeitsspeicher für Seite {page}, sie wird mit halber Auflösung gelesen.",
+    "Note: Page {page} is read again without the modules ({error}).": "Hinweis: Seite {page} wird ohne die Module noch einmal gelesen ({error}).",
+    "The text layer of page {page} could not be saved.": "Die Textebene von Seite {page} ließ sich nicht speichern.",
     "WARNING: Page {page} could not be read ({error}) and has no text layer.":
         "ACHTUNG: Seite {page} konnte nicht gelesen werden ({error}) und bleibt ohne Text.",
     "Not enough memory for page {page}. Please close other programs and try again.":
@@ -389,6 +396,11 @@ DE = {
         "Hinweis: Zu wenig freier Arbeitsspeicher für GLM-OCR (frei: {free} GB, nötig etwa {gb} GB). Gelesen wird ohne GLM-OCR; andere Programme zu schließen hilft.",
     "Note: The handwriting model does not start ({error}). Handwriting is read without it.":
         "Hinweis: Das Handschrift-Modell startet nicht ({error}). Handschrift liest das Programm ohne es.",
+    "Note: GLM-OCR does not start ({error}), the formulas are read without it.": "Hinweis: GLM-OCR startet nicht ({error}), die Formeln werden ohne GLM-OCR gelesen.",
+    "Note: GLM-OCR failed ({error}), the formulas of one page are read without it.":
+        "Hinweis: GLM-OCR ist gescheitert ({error}), die Formeln einer Seite werden ohne GLM-OCR gelesen.",
+    "Note: GLM-OCR failed ({error}), all further formulas are read without it.":
+        "Hinweis: GLM-OCR ist gescheitert ({error}), alle weiteren Formeln werden ohne GLM-OCR gelesen.",
     "Note: The handwriting model failed ({error}), all further pages are read without it.":
         "Hinweis: Das Handschrift-Modell ist gescheitert ({error}), alle weiteren Seiten werden ohne es gelesen.",
     "Note: The handwriting model failed ({error}), one page is read without it.":

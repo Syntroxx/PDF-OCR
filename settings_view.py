@@ -26,8 +26,8 @@ THEME_CHOICE = (("auto", "Same as Windows"), ("light", "Light"), ("dark", "Dark"
 LANGUAGE_CHOICE = (("auto", "Same as Windows"), ("de", "Deutsch"), ("en", "English"))
 MODULE_CHOICE = (("paddleocr", "PaddleOCR", "Reads scans and images with accuracy “Best”."),
                ("formulas", "Formula recognition", "Writes formulas as readable text. Needs PaddleOCR."),
-               ("vl", "Handwriting recognition with Qwen", "Reads handwriting on the NVIDIA graphics card. Needs PaddleOCR."),
-               ("hw", "Handwriting recognition with GLM-OCR", "Reads handwriting and formulas even without an NVIDIA graphics card. Needs PaddleOCR."))
+               ("hw", "Handwriting recognition with GLM-OCR", "Reads handwriting and formulas even without an NVIDIA graphics card. Needs PaddleOCR."),
+               ("vl", "Handwriting recognition with Qwen", "Reads handwriting on the NVIDIA graphics card. Needs PaddleOCR."))
 
 
 def accuracy_choice(app):
@@ -114,7 +114,7 @@ class SettingsView(tk.Frame):
                                                           "minutes per page depending on the computer."))):
             if there:
                 self._row(s, name, T(modules.NAMES[name]), text, lambda p, v=var: ui.Toggle(p, v))
-            elif name in a.missing:
+            elif name in a.missing and not (name == "hw" and a.nvidia):
                 if name == "vl":
                     text += " " + T("Needs 12 GB of graphics memory if possible and 16 GB of disk space.")
                 self._row(s, name, T(modules.NAMES[name]), text, state=True,
@@ -149,6 +149,8 @@ class SettingsView(tk.Frame):
         self._text(s, T("PDF-OCR also works without these modules, then with Tesseract only. You can download removed modules again at any time."), 14, ui.TEXT).pack(
             fill="x", pady=(0, ui.px(12)))
         for name, title, text in MODULE_CHOICE:
+            if name == "hw" and self.app.nvidia:
+                title, text = "Formula recognition with GLM-OCR", "Reads formulas faster and more accurately than the module “Formula recognition”. Needs PaddleOCR."
             if modules.folders(name) or name in self.app.missing:
                 card = ui.Card(s)
                 card.pack(fill="x", pady=(0, ui.px(4)))

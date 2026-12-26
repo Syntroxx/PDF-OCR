@@ -142,6 +142,7 @@ _TESS_CWD = None if str(TESSDATA).isascii() else str(TESSDATA.parent)
 _running = set()
 _running_lock = threading.Lock()
 _aborted = threading.Event()        # set by kill_running(): no Tesseract starts after that
+STRICT = os.environ.get("PDF_OCR_STRICT") == "1"         # for tests: an unexpected error in one page ends the file instead of only costing this page
 
 
 def _run(cmd, data, threads, timeout=None):
@@ -1268,13 +1269,19 @@ _NUM_WITH_BAR = re.compile(r"^[|!]*([+-]?\d[\d.,]*\d)[|!]+$|^[|!]+([+-]?\d[\d.,]
 _NEG_NUMBER = re.compile(r"[-—–‒−]{1,2}(\d[\d.,]*)")    # minus read as a dash: "—1", "-—2"
 
 
-def postprocess(words):
-    """Correct umlauts/ß and join separated words ('C elsius' -> 'Celsius')."""
+_UNDERLINED = re.compile(r"_+([^_]+)_*|([^_]+)_+")
+
+
+def postprocess(words, space_in=None):
+    """Correct umlauts/ß and join separated words ('C elsius' -> 'Celsius'). space_in: see _split_glued"""
     # Mostly an English page? Then nothing is turned into German ("fur" -> "für", "Uber" -> "Über"), and the English I is restored
     # ("|" -> "I" by position was disproved on the test set 2026-12-03: lines of tables became "I")
     english_page = lexicon.english_page(w.text for w in words)
     for w in words:
         w.text = _SYMBOLS.get(w.text, w.text)  # typical readings of arrows
+        m = _UNDERLINED.fullmatch(w.text)      # "_religiös": the line of a table next to the word
+        if m and lexicon.is_valid(m[1] or m[2]):
+            w.text = m[1] or m[2]
         m = _NUM_WITH_BAR.match(w.text)       # "1.234,56|" -> "1.234,56" (rest of the line of a table)
         if m:
             w.text = m.group(1) or m.group(2)
@@ -1293,7 +1300,7 @@ def postprocess(words):
             out.extend(group)
             continue
         _reorient(group, rot, upright=True)
-        group = _postprocess_upright(group)
+        group = _postprocess_upright(group, space_in if rot == 0 else None)
         _reorient(group, rot, upright=False)
         out.extend(group)
     _fix_decimal_points(out)
@@ -1319,7 +1326,66 @@ def _reorient(words, rot, upright):
         w.rot = 0 if upright else rot
 
 
-def _postprocess_upright(words):
+# "AI" and "KI" (artificial intelligence, künstliche Intelligenz): in Arial and many other fonts the capital I and the small l look exactly the same,
+# and Tesseract deu always reads "Al" and "Kl" then (62 of 21,600 words of the development pages, by far the most frequent mistake).
+_AI_TAIL = r"(|['’]s|[-–—/][^\W\d_].*?|-)([^\w-]*)"
+_AI_TOKEN = re.compile(r"([^\w]*|[^\w]*[^\W\d_]*[a-zäöüß]{3}(?:[-–]|\.))([AK])l" + _AI_TAIL)          # also "Chat-Kl", "Character.Al"
+_AI_ENDING = re.compile(r"([^\w]*(?:[A-Z]?[a-z]{2,}|(?:[A-Z][a-z]+)+|x))Al" + _AI_TAIL)            # "GenAl", "OpenAl-Team", not the alloys "TiAl", "NiAl"
+_ALLOY = re.compile(r"[^\w]*(?:[A-Z][a-z]?)+Al[^\w]*")
+_ELEMENTS = {"Mg", "Si", "Cu", "Fe", "Zn", "Ti", "Cr", "Mn", "Ni", "Ca", "Na", "Ag", "Pb", "Sn", "Zr", "Ga", "Li", "Mo", "Co"}
+_AL_NAMES = {"gore", "capone", "pacino", "bundy", "franken", "jarreau", "jolson", "jazeera", "roker", "sharpton", "yankovic", "hirschfeld", "unser", "green",
+             "qaida", "qaeda", "bano"}
+_ARABIC = re.compile(r"[^\w]*(?:[ae]l-[A-Z].*|ibn|Ibn|Abu)[^\w]*")
+_ROMANCE = {"di", "che", "il", "della", "delle", "gli", "nel", "sono", "è", "el", "los", "las", "que", "y", "por", "para", "como", "una", "nella", "alla", "și", "din", "este"}
+
+
+def fix_ai(words):
+    """Words of a page: "Al" and "Kl" on their own or next to a hyphen become "AI" and "KI", unless the page is about aluminium or in a language where
+    "Al" is a word, a name follows ("Al Gore", "Al-Qaida"), or it is the abbreviation of Klasse ("Kl. 5").
+    Checked on 38 Wikipedia articles that were not used for writing it: 405 of 424 places right, 1 wrong change (17 of 200 in articles about people and
+    places called Al)."""
+    def plain(w):                                          # not in formulas ("Al" for A · l); the handwriting models know the word themselves
+        return w.var not in (FORMULA_VAR, VL_VAR)
+    if not any(plain(w) and (_AI_TOKEN.fullmatch(w.text) or _AI_ENDING.fullmatch(w.text)) for w in words):
+        return
+    texts = [w.text for w in words]
+    cores = collections.Counter(lexicon.core_of(t) for t in texts)
+    metal = any("alumini" in c.lower() or "aluminum" in c.lower() or re.match(r"Al\d", c) for c in cores) or len(_ELEMENTS.intersection(cores)) >= 3
+    ordered = reading_order(words)
+    other = (sum(k for c, k in cores.items() if c.lower() in _ROMANCE) > 0.04 * len(texts) or any(_ARABIC.fullmatch(t) for t in texts)
+             or any(lexicon.core_of(a.text) == "Al" and lexicon.core_of(b.text).lower() in _AL_NAMES for a, b in zip(ordered, ordered[1:])))
+
+    def name(t):
+        t = re.sub(r"['’]?s$", "", t).lower() if t[:1].isupper() else ""
+        return t in _AL_NAMES or t and not lexicon.is_valid(t.capitalize())
+    for before, w, after in zip([None] + ordered, ordered, ordered[1:] + [None]):
+        if not plain(w):
+            continue
+        m = _AI_ENDING.fullmatch(w.text)
+        if m:
+            if not metal and not _ALLOY.fullmatch(w.text):
+                w.text = f"{m[1]}AI{m[2]}{m[3]}"
+            continue
+        m = _AI_TOKEN.fullmatch(w.text)
+        if not m:
+            continue
+        letter, tail, end = m[2], m[3], m[4]
+        earlier, later = (lexicon.core_of(x.text) if x is not None else "" for x in (before, after))
+        if tail == "-":                                    # end of a line: "Al-" + "gorithmus", but "Kl-" + "Kompetenzen", "Kl- und"
+            if not later[:1].isupper() and later not in ("und", "oder", "bzw", "sowie", "and", "or"):
+                continue
+        elif tail[:1] in ("-", "–", "—", "/") and tail:
+            part = re.match(r"[^\W\d_]+", tail[1:])[0]
+            if not (lexicon.is_valid(part) or lexicon.is_valid(tail[1:])) or letter == "A" and name(part):
+                continue
+        elif letter == "K" and (later[:1].isdigit() or end[:1] == "." and (later[:1].islower() or earlier[:1].isdigit())):
+            continue
+        if letter == "A" and (metal or other or earlier in ("El", "et") or not tail and not end and name(later)):
+            continue
+        w.text = f"{m[1]}{letter}I{tail}{end}"
+
+
+def _postprocess_upright(words, space_in=None):
     """Join separated words and numbers, separate words glued together; for words with a
     horizontal reading direction (rot 0)."""
     by_line = collections.defaultdict(list)
@@ -1345,7 +1411,7 @@ def _postprocess_upright(words):
             merged.append(w)
         out.extend(merged)
     out = _join_numbers(out)
-    out = [part for w in out for part in _split_glued(w)]
+    out = [part for w in out for part in _split_glued(w, space_in)]
     _fix_page_ref(out)
     _fix_paragraph_refs(out)
     _fix_micro(out)
@@ -1478,9 +1544,25 @@ _GLUE_WORD_NUM = re.compile(rf"^([{_LETTERS}][{_LETTERS}-]{{3,}}[.,;:]?)([+-]?\d
 _GLUE_NUM_WORD = re.compile(rf"^([+-]?\d{{1,3}}(?:\.\d{{3}})*,\d+|\d{{3,}})([{_LETTERS}][{_LETTERS}-]{{3,}}[.,;:]?)$")
 
 
-def _split_glued(w):
+def _space_in(gray, scale):
+    """-> function(word, share): does the image show a space at about this share of the width of the word? (none in names such as "GreenComp")"""
+    def space_in(w, share):
+        h, x = (w.y1 - w.y0) * scale, (w.x0 + share * (w.x1 - w.x0)) * scale
+        crop = gray[max(0, round(w.y0 * scale)):round(w.y1 * scale), max(0, round(x - 0.9 * h)):round(x + 0.9 * h)]
+        if crop.size == 0 or np.ptp(crop) < 60:
+            return True
+        level, _ = cv2.threshold(crop, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+        widest = run = 0
+        for ink in (crop < level).any(axis=0):
+            run = 0 if ink else run + 1
+            widest = max(widest, run)
+        return widest >= 0.15 * h
+    return space_in
+
+
+def _split_glued(w, space_in=None):
     """Separates words where Tesseract has overlooked the space:
-    "Auflösung29.152,61", "3139Baustelle" (word + number) and "GebäudeGutschrift" (two German words)."""
+    "Auflösung29.152,61", "3139Baustelle" (word + number) and "GebäudeGutschrift" (two German words). space_in: does the image show it (_space_in)?"""
     if w.rot != 0 or lexicon.is_valid(w.text):
         return [w]
     t = w.text
@@ -1495,7 +1577,7 @@ def _split_glued(w):
         for i in range(4, len(t) - 3):
             if t[i].isupper() and t[i - 1].islower():
                 a, b = t[:i], t[i:]
-                if lexicon.is_german(a) and lexicon.is_german(b) and len(lexicon.core_of(b)) >= 4:
+                if lexicon.is_german(a) and lexicon.is_german(b) and len(lexicon.core_of(b)) >= 4 and (space_in is None or space_in(w, i / len(t))):
                     parts = [a, b]
                 break
     if not parts:
@@ -1528,6 +1610,70 @@ def _fix_decimal_points(words):
         m = _BAD_AMOUNT.match(c)
         if m:
             w.text = w.text.replace(c, f"{m.group(1)},{m.group(2)}")
+
+
+_NUMBER = re.compile(r"([(\[]?)(\d[\d.,]*\d)([.,;:]?[)\]]?[.,;:]?)")
+
+
+def _separators(crop, digits, before, after):
+    """Commas and points in the image of a number (grey, dark on light): small blobs between two digits, down at the line. digits: how many it has,
+    before and after: brackets around it. -> ({after so many digits: how far the blob reaches below the line, in digit heights}, is there also one
+    behind the last digit?) or None if the image does not show the number clearly: digits that touch, specks, lines"""
+    if crop.shape[0] < 8 or crop.shape[1] < 8 or np.ptp(crop) < 60:
+        return None
+    _, black = cv2.threshold(crop, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+    tall, wide = crop.shape
+    blobs = [b for b in cv2.connectedComponentsWithStats(black, connectivity=8)[2][1:].tolist()       # [x, y, width, height, area], without table lines
+             if not (b[2] > 0.6 * wide and b[2] > 4 * b[3] or b[3] > 0.9 * tall and b[3] > 4 * b[2] and (b[0] < 2 or b[0] + b[2] > wide - 2))]
+    height = max((b[3] for b in blobs), default=0)
+    large = sorted(b for b in blobs if b[3] >= 0.62 * height)
+    if height < 8 or len(large) != before + digits + after or any(b[2] > 1.1 * height for b in large):
+        return None
+    large = large[before:before + digits]
+    line, top = sorted(b[1] + b[3] for b in large)[digits // 2], min(b[1] for b in large)      # lower and upper edge of the digits
+    found, behind = {}, False
+    for x, y, w, h, area in blobs:
+        if h >= 0.62 * height or area < 3 or y + h <= top or y >= line + 0.3 * height:      # (above and below: what is left of a table line)
+            continue
+        at = sum(b[0] + b[2] / 2 < x + w / 2 for b in large)
+        below = (y + h - line) / height
+        if y < line - 0.33 * height or not -0.12 <= below <= 0.45 or w > 0.42 * height or area < 0.011 * height ** 2:
+            return None                                                      # a speck, an accent, a colon
+        if at == digits:
+            behind = True
+        elif at == 0 or at in found or x < large[at - 1][0] + large[at - 1][2] - 0.12 * height or x + w > large[at][0] + 0.12 * height:
+            return None
+        else:
+            found[at] = below
+    return found, behind
+
+
+def restore_separators(words, gray, scale):
+    """Tesseract sometimes leaves out the comma or point of a number, mostly in tables ("8,66" -> "866"): measure in the image whether there is one.
+    Whether it is a comma or a point: by its tail, in case of doubt what the other numbers of the page use."""
+    numbers = [(w, m) for w in words if w.rot == 0 and (m := _NUMBER.fullmatch(w.text))]
+    used = collections.Counter(c for _, m in numbers for c in m[2] if c in ",.")
+    usual = next((c for c, k in used.most_common(1) if k >= 3 and k >= 0.8 * sum(used.values())), None)
+    for w, m in numbers:
+        digits, h = re.sub(r"\D", "", m[2]), w.y1 - w.y0
+        y0, y1, x0, x1 = (max(0, round(v * scale)) for v in (w.y0 - 0.1 * h, w.y1 + 0.25 * h, w.x0, w.x1))
+        seen = _separators(gray[y0:y1, max(0, x0 - 1):x1 + 1], len(digits), len(m[1]), sum(c in ")]" for c in m[3]))
+        if not seen or not seen[0]:
+            continue
+        read, k = {}, 0
+        for c in m[2]:
+            if c.isdigit():
+                k += 1
+            else:
+                read[k] = c
+        if len(seen[0]) <= len(read) or not read.keys() <= seen[0].keys():
+            continue
+        marks = {k: read.get(k) or ("," if below >= 0.2 or below > 0.05 and (usual or ("," if below >= 0.11 else ".")) == "," else ".")
+                 for k, below in seen[0].items()}
+        end = m[3]
+        if end[:1] in (",", ".") and not seen[1]:                             # "275," for "2,75": it was only in the wrong place
+            end = end[1:]
+        w.text = m[1] + "".join(d + marks.get(i, "") for i, d in enumerate(digits, 1)) + end
 
 
 # --------------------------------------------------------------------------------------------
@@ -1786,7 +1932,7 @@ def _reading_rotation(doc, rotations, threads, log=print):
     book pages). If at least two samples agree and none contradicts (a page that is certainly upright contradicts too, an uncertain
     one does not), the rotation applies to all these pages; for a single such page only after the trial reading. A single wrong
     page among many is still caught by _ocr_upright."""
-    scans = [i for i, p in enumerate(doc) if p.rect.get_area() <= ORIENTATION_MAX_PT2 and not p.get_text("words")]
+    scans = [i for i, p in readers.good_pages(doc) if p.rect.get_area() <= ORIENTATION_MAX_PT2 and not p.get_text("words")]
     n = len(scans)
     if not n:
         return rotations
@@ -2598,14 +2744,18 @@ VL_PAGE_MIN, VL_PAGE_SHARE = 3, 0.10   # page of many short blocks: this much le
 VL_PAGE_CORRECTED = 0.5        # ... and at least this much of the nonsense in their blocks of text corrected (_vl_whole_page)
 VL_PRINTED, VL_PRINTED_MIN = 0.6, 3    # a block is printed if Tesseract reads at least this share of PaddleOCR's words the same (from this many on)
 VL_ALL_PRINTED = (8, 0.9)            # ... and on a page with handwriting only from this many words and this share on
-TABLE_AGREED, TABLE_MIN = 0.6, 4        # a table contains handwriting if Tesseract reads less than this share of PaddleOCR's words and numbers the same
-                                         # (as VL_PRINTED; with 0.8 the models also read badly scanned printed tables and lost words) and at least this many differently ...
+TABLE_AGREED, TABLE_MIN = 0.65, 4       # a table contains handwriting if Tesseract reads less than this share of PaddleOCR's words and numbers the same
+                                         # (development tables: filled in by hand up to 0.62, printed from 0.70 on; with 0.8 the models also read badly scanned printed tables and lost words) and at least this many differently ...
 TABLE_FIXED = 0.5                       # ... from this share on (a form with printed labels) whatever both read the same stays
 TABLE_SAME = 0.85                    # if the model reads this much the same as the program, the program's reading stays (it knows better what is where)
 VL_AGREED, VL_AGREED_MIN = 0.42, 8  # handwriting is also a page on which Tesseract reads less than this share of PaddleOCR's words
-                              # (at least this many) the same. This also notices errors that result in valid words ("hoben" instead of
-                              # "haben"). Development pages 2026-12-23: pure handwriting 0.05 to 0.39, print 0.44 to 1 (median 0.95).
+VL_AGREED_MANY, VL_MANY = 0.48, 30  # (at least this many; the higher share if there are many) the same. This also notices errors that result in
+                              # valid words ("hoben" instead of "haben"). Development pages with Tesseract 5.5.6: pure handwriting 0.05 to 0.42,
+                              # print 0.44 to 1, with 30 words and more from 0.55 on (median 0.95).
                               # With 0.6 the regression set lost 9 of 2935 hits; per block instead of per page, print lost 10 words
+VL_BY_HAND, VL_BY_HAND_MIN = 0.2, 5    # a single block is handwriting if Tesseract reads at most this share of PaddleOCR's words (at least this many) the same.
+                              # Of 368 blocks on 122 printed development pages that is true of three
+VL_LETTERS = True             # (see _vl_keeps)
 VL_FORMULA = frozenset({"display_formula", "inline_formula"})   # formula blocks of the handwriting model (see _vl_insert)
 VL_REPEATS = re.compile(r"(.{2,40}?)\1{3,}", re.S)   # the model went round in circles (2000 words on a screenshot)
 VL_REPEATS_TABLE = re.compile(r"(.{2,80}?)\1{7,}", re.S)   # (in tables, numbers and empty cells repeat anyway)
@@ -2683,8 +2833,14 @@ def _vl_read(service, rgb, frame, px_per_pt, img_rot, pimg, report, words, done=
     #    GLM-OCR does not read a block on which they agree (VL_PRINTED): it is printed, and its "nonsense" is names and technical terms. Qwen on
     #    the graphics card also checks such blocks: that takes hardly any time there, and it reads print well
     n, agreed, single, numbers = pimg.agreed
-    disagree = n >= VL_AGREED_MIN and agreed < VL_AGREED * n
     single, numbers = ([((b.tl + b.br) / 2, yes) for b, yes in ((to_display(b), yes) for b, yes in x)] for x in (single, numbers))
+
+    def seldom(n, agreed):
+        return n >= VL_AGREED_MIN and agreed < (VL_AGREED_MANY if n >= VL_MANY else VL_AGREED) * n
+    # also without the words in tables: a printed table would make the notes around it pass for print (tables: see 3.)
+    tables = [rectangle(box) for kind, box in layout if kind == "table"]
+    outside = [yes for p, yes in single if not any(r.contains(p) for r in tables)]
+    disagree = seldom(n, agreed) or seldom(len(outside), sum(outside))
 
     def same(box, pairs):                           # [read the same?, …] of the words in the block
         r = rectangle(box)
@@ -2694,9 +2850,14 @@ def _vl_read(service, rgb, frame, px_per_pt, img_rot, pimg, report, words, done=
         # if PaddleOCR has not read the page (readers.worthwhile), the words that the program has read with confidence count
         g = same(box, single) if n else [w.conf >= 80 and w.support > 1 for w, _ in _vl_in_block(words, rectangle(box), to_display) if any(c.isalnum() for c in w.text)]
         return where == "cpu" and not disagree and len(g) >= at_least and sum(g) >= share * len(g)
-    read_blocks = [box for _, box, a in old if disagree or _vl_can_replace(a) and not printed(box)]
+
+    def by_hand(kind, box):
+        g = same(box, single)
+        return kind not in VL_FORMULA and len(g) >= VL_BY_HAND_MIN and sum(g) <= VL_BY_HAND * len(g)
+    notes = [box for kind, box, _ in old if by_hand(kind, box)]                 # handwriting among print
+    read_blocks = [box for _, box, a in old if disagree or box in notes or _vl_can_replace(a) and not printed(box)]
     out = read(read_blocks, carry_on=True) if read_blocks else []
-    handwriting = disagree or any(_vl_replaces(*pair(z, r)) for z, r, _ in out)
+    handwriting = disagree or bool(notes) or any(_vl_replaces(*pair(z, r)) for z, r, _ in out)
     # 2. otherwise: if the nonsense is spread over many short blocks (headings, bullet points), judge the page as a whole
     if VL_PAGE_RULE and not handwriting:
         nonsensical = [(box, a) for kind, box, a in old if kind not in VL_FORMULA and _vl_nonsense(_vl_join(a)) and not printed(box)]
@@ -2783,10 +2944,14 @@ def _vl_replaces(old, new):
     screenshots."""
     old, new = _vl_join(old), _vl_join(new)
     words = sum(1 for t in old if _vl_wordlike(t))
-    valid_old = sum(1 for t in old if lexicon.is_valid(t))
-    valid_new = sum(1 for t in new if lexicon.is_valid(t))
-    return (_vl_nonsense(old) - _vl_nonsense(new) >= max(VL_LESS_MIN, VL_LESS * words)
-            and valid_new >= VL_VALID_STAYS * valid_old)
+    return _vl_nonsense(old) - _vl_nonsense(new) >= max(VL_LESS_MIN, VL_LESS * words) and _vl_keeps(old, new)
+
+
+def _vl_keeps(old, new):
+    """Does the new reading have (almost) as many valid words as the old one, or as many letters in valid words? In handwriting the program often reads a
+    long word as several short ones that happen to exist ("Hei ste una" for "Herstellung")."""
+    old, new = ([t for t in x if lexicon.is_valid(t)] for x in (old, new))
+    return len(new) >= VL_VALID_STAYS * len(old) or VL_LETTERS and sum(map(len, new)) >= sum(map(len, old))
 
 
 def _vl_whole_page(pairs, needed):
@@ -2808,8 +2973,7 @@ def _vl_sufficient(old, new):
     13 notebook pages): handwriting 829 -> 893 of 1017 words, the other 5102 words unchanged; applied to all pages, print lost
     13 words and gained 50 wrong ones."""
     old, new = _vl_join(old), _vl_join(new)
-    return (_vl_nonsense(new) <= _vl_nonsense(old)
-            and sum(1 for t in new if lexicon.is_valid(t)) >= VL_VALID_STAYS * sum(1 for t in old if lexicon.is_valid(t)))
+    return _vl_nonsense(new) <= _vl_nonsense(old) and _vl_keeps(old, new)
 
 
 def _vl_old_lines(inside):
@@ -3254,7 +3418,8 @@ def _ocr_upright(gray, scale, mask, pool, threads, fast=False, report=None, imag
     report("s2", 0.9, T("checking numbers and word spacing"))
     words = split_spaced(words, gray, pimg.scale, pool, threads, deadline)
     page_h, page_w = (d / pimg.scale for d in gray.shape[:2])
-    words = postprocess(plausible(words, page_w, page_h, pimg.mask, gray, pimg.scale))
+    words = postprocess(plausible(words, page_w, page_h, pimg.mask, gray, pimg.scale), _space_in(gray, pimg.scale))
+    restore_separators(words, gray, pimg.scale)
     tz = TIMES.since("post", tz)
     words = _reread_regions(words, gray, pimg.scale, pimg.mask, images, fraktur, threads, report, fraktur_out,
                                 mix=fraktur and not reported,
@@ -3517,6 +3682,41 @@ def _extractable(code):
     return code >= 0x20 and code != 0xFFFD and not 0xE000 <= code <= 0xF8FF
 
 
+TEXT_AND_LINES = {"fill-text", "stroke-text", "ignore-text", "fill-path", "stroke-path"}     # kinds of page.get_bboxlog()
+SMALL_BOXES = 40              # more boxes of less than 8 pt: some programs draw letters as pixels
+
+
+def nothing_to_read(page):
+    """Does the page show nothing but real text and straight lines? Then it need not even be drawn. Images, drawings, handwriting as an annotation,
+    colour gradients and text whose characters are unknown (_extractable) make it a normal page. What lies outside the page does not count
+    (printer's marks)."""
+    page_x0, page_y0, page_x1, page_y1 = page.rect
+
+    def outside(x0, y0, x1, y1):
+        return x1 < page_x0 or y1 < page_y0 or x0 > page_x1 or y0 > page_y1
+    kinds = collections.Counter(kind for kind, box, *_ in page.get_bboxlog() if not outside(*box))
+    paths = kinds["fill-path"] + kinds["stroke-path"]
+    if not TEXT_AND_LINES.issuperset(kinds) or paths > 2000:
+        return False
+    for t in page.get_texttrace():
+        if t.get("type") != 3 and t.get("opacity", 1) > 0:
+            for c in t["chars"]:
+                x0, y0, x1, y1 = c[3]
+                if not chr(c[0]).isspace() and (not _extractable(c[0]) or x1 <= x0 or y1 <= y0) and not outside(*c[3]):
+                    return False
+    small = 0
+    for drawing in page.get_cdrawings() if paths else ():
+        for item in drawing["items"]:
+            if item[0] == "re":
+                x0, y0, x1, y1 = item[1]
+                small += abs(x1 - x0) < 8 and abs(y1 - y0) < 8 and not outside(*item[1])
+            elif item[0] != "l" or min(abs(item[1][0] - item[2][0]), abs(item[1][1] - item[2][1])) > 0.5:
+                xs, ys = zip(*(p for p in item[1:] if isinstance(p, tuple) and len(p) == 2)) if item[0] in ("l", "c") else ((page_x0, page_x1), (page_y0, page_y1))
+                if not outside(min(xs), min(ys), max(xs), max(ys)):
+                    return False
+    return small <= SMALL_BOXES
+
+
 def _render_dpi(page):
     """Raster resolution of the page: scans in their native resolution (100–600 dpi; enlarging them later with OpenCV
     gives better OCR than rendering directly), otherwise MAIN_DPI; large formats limited."""
@@ -3679,14 +3879,14 @@ def _ref(val):
     return int(val.split()[0])
 
 
-def _add_font_resource(doc, page, name, font_xref):
-    """Enters the font into the page resources (also with inherited/indirect resources)."""
-    kind, val = doc.xref_get_key(page.xref, "Resources")
+def _add_font_resource(doc, page_xref, name, font_xref):
+    """Enters the font into the resources of the page object (also with inherited/indirect resources)."""
+    kind, val = doc.xref_get_key(page_xref, "Resources")
     if kind == "xref":
         res = _ref(val)
     else:
         src = val if kind == "dict" else None
-        node = page.xref
+        node = page_xref
         while src is None:                      # look for inherited resources at the parent node
             t, parent = doc.xref_get_key(node, "Parent")
             if t != "xref":
@@ -3700,7 +3900,7 @@ def _add_font_resource(doc, page, name, font_xref):
                 src = v
         res = doc.get_new_xref()
         doc.update_object(res, src)
-        doc.xref_set_key(page.xref, "Resources", f"{res} 0 R")
+        doc.xref_set_key(page_xref, "Resources", f"{res} 0 R")
     t, v = doc.xref_get_key(res, "Font")
     if t == "xref":
         doc.xref_set_key(_ref(v), name, f"{font_xref} 0 R")
@@ -3708,6 +3908,14 @@ def _add_font_resource(doc, page, name, font_xref):
         doc.xref_set_key(res, f"Font/{name}", f"{font_xref} 0 R")
     else:
         doc.xref_set_key(res, "Font", f"<< /{name} {font_xref} 0 R >>")
+
+
+def _content_streams(doc, page_xref):
+    """Numbers of the content streams of the page object, without loading the page"""
+    kind, val = doc.xref_get_key(page_xref, "Contents")
+    if kind == "xref" and not doc.xref_is_stream(_ref(val)):
+        val = doc.xref_object(_ref(val), compressed=True)          # an array as an object of its own
+    return [int(x) for x in re.findall(r"(\d+) \d+ R", val)]
 
 
 def _same_line(a, b):
@@ -3762,15 +3970,16 @@ def assign_lines(words):
                 w.lbox = (lo, w.y0, hi, w.y1)
 
 
-def insert_words(page, words, font_xref):
+def insert_words(page, words, font_xref, copy=None, first=True):
     """Writes the words as invisible text (render mode 3) into the page content.
     Every word gets its own text matrix: exact position, reading direction and width;
-    words of a line share baseline and type size, with real spaces in between."""
+    words of a line share baseline and type size, with real spaces in between.
+    copy: write into the same page of this document (see process_pdf) instead of into the page itself; first: not for a second block of words there.
+    -> has anything been written?"""
     words = reading_order(words)
     if not words:
-        return
+        return False
     assign_lines(words)
-    doc = page.parent
     inv = ~page.transformation_matrix          # PyMuPDF coordinates -> PDF coordinates
     ops = ["q", "BT", "3 Tr"]
     for k, w in enumerate(words):
@@ -3803,12 +4012,18 @@ def insert_words(page, words, font_xref):
         hscale = 100 * along / (n * 0.5 * fs)
         hexs = text.encode("utf-16-be").hex()
         ops.append(f"/FOcr {fs:.3f} Tf {hscale:.3f} Tz {d.x:.5f} {d.y:.5f} {u.x:.5f} {u.y:.5f} {o.x:.3f} {o.y:.3f} Tm <{hexs}> Tj")
+    if len(ops) == 3:
+        return False
     ops += ["ET", "Q"]
-    page.wrap_contents()
-    _add_font_resource(doc, page, "FOcr", font_xref)
-    content = _new_stream(doc, "\n".join(ops).encode("ascii"))
-    xrefs = page.get_contents() + [content]
-    doc.xref_set_key(page.xref, "Contents", "[" + " ".join(f"{x} 0 R" for x in xrefs) + "]")
+    doc, xref = (page.parent, page.xref) if copy is None else (copy, copy.page_xref(page.number))
+    _add_font_resource(doc, xref, "FOcr", font_xref)
+    missing_q, missing_Q = page._count_q_balance() if first else (0, 0)        # like page.wrap_contents(), which would load the page in copy
+    streams = [_new_stream(doc, b"q\n" * missing_q)] if missing_q else []
+    streams += _content_streams(doc, xref)
+    streams += [_new_stream(doc, b"\nQ" * missing_Q + b"\n")] if missing_Q else []
+    streams.append(_new_stream(doc, "\n".join(ops).encode("ascii")))
+    doc.xref_set_key(xref, "Contents", "[" + " ".join(f"{x} 0 R" for x in streams) + "]")
+    return True
 
 
 def dominant_rotation(words):
@@ -3830,10 +4045,54 @@ def dominant_rotation(words):
 # --------------------------------------------------------------------------------------------
 
 def has_invisible_text(doc):
-    for page in doc:
-        if any(t.get("type") == 3 for t in page.get_texttrace()):
-            return True
-    return False
+    return any(t.get("type") == 3 for _, page in readers.good_pages(doc) for t in page.get_texttrace())
+
+
+def _load_everything(doc):
+    """Reads every object of the file once. If one of them is damaged, MuPDF repairs the file at that moment and forgets all changes made so far;
+    without this, that could happen as late as when saving, and the finished text layers would be gone. (113 MB: 0.05 s)"""
+    pdf = pymupdf._as_pdf_document(doc)                    # (doc.xref_get_key does the same and takes eight times as long)
+    for x in range(1, doc.xref_length()):
+        try:
+            pymupdf.mupdf.pdf_load_object(pdf, x)
+        except Exception:                                  # noqa: BLE001 – beyond repair: nobody can read it
+            pass
+
+
+def _open_pdf(path):
+    """-> the opened file; OcrError if it cannot be read at all"""
+    try:
+        doc = pymupdf.open(path)
+        if doc.is_pdf and (doc.needs_pass or next(readers.good_pages(doc), None)):
+            return doc
+        doc.close()
+    except OSError:
+        raise
+    except Exception as e:                                 # noqa: BLE001 – MuPDF knows many ways to reject a file
+        if _out_of_memory(e):
+            raise
+    raise OcrError(T("The file is damaged or not a PDF."))
+
+
+def _save(doc, path):
+    # garbage=2, not 3: level 3 merges identical objects, including identical empty page nodes (partial export from
+    # PowerPoint with Acrobat PDFMaker), which are then in the page tree several times; qpdf/pikepdf and strict programs
+    # reject the file ("Loop detected in /Pages structure"), browsers display it anyway
+    try:
+        doc.save(path, garbage=2, deflate=True)
+    except Exception as e:                                 # noqa: BLE001
+        if isinstance(e, OSError) or _out_of_memory(e):
+            raise
+        doc.save(path, garbage=0, deflate=True)            # damaged references can break the clean-up
+
+
+def _lost_pages(path, written):
+    """Which of the pages written do not end with the text layer of insert_words in the saved file?"""
+    def there(i):
+        streams = _content_streams(doc, doc.page_xref(i))
+        return bool(streams) and b"/FOcr " in (doc.xref_stream(streams[-1]) or b"")[:60]
+    with pymupdf.open(path) as doc:
+        return [i for i in sorted(written) if not there(i)]
 
 
 _SHOW_OPS = {"Tj", "TJ", "'", '"'}
@@ -4049,12 +4308,12 @@ class StageTimes:
     def __init__(self):
         self.lock = threading.Lock()
         self.t = collections.Counter()
-        self.pages_without_paddle = self.pages_same = 0
+        self.pages_without_paddle = self.pages_same = self.pages_text_only = 0
 
     def reset(self):
         with self.lock:
             self.t.clear()
-            self.pages_without_paddle = self.pages_same = 0
+            self.pages_without_paddle = self.pages_same = self.pages_text_only = 0
 
     def add(self, stage, seconds):
         with self.lock:
@@ -4172,10 +4431,16 @@ class PageProgress:
             return total, active_pages
 
 
-def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, service=None, activity=None,
+GIVE_UP_AFTER = 5             # if the first pages all fail, the cause is not one of the pages: the file fails at once
+
+
+def _process_doc(doc, copy, progress, cancel, auto_rotate, fast=False, log=print, service=None, activity=None,
                  fraktur="auto", formulas=False, vl=None):
-    """service: the reader services for accuracy "Best" (otherwise None). progress(finished pages, pages) with
-    fractions of running pages; activity([Activity, …]) for the pages in progress."""
+    """Reads the pages of doc and writes the text layers into copy, the same file opened a second time (see process_pdf).
+    service: the reader services for accuracy "Best" (otherwise None). progress(finished pages, pages) with
+    fractions of running pages; activity([Activity, …]) for the pages in progress.
+    A page that cannot be read stays as it is, with a note in the log; only if this happens to every page, its error is raised.
+    -> (pages, words, set of the pages that got a text layer)"""
     _aborted.clear()
     threading.Thread(target=lexicon.available, daemon=True).start()   # loads the word lists next to the first page
     n = len(doc)
@@ -4196,7 +4461,9 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, serv
     # new services; otherwise both values would subtract it)
     avail = _available_memory() + (service.used_memory() if service is not None else 0)
     budget = 0.5 * avail if service is None else max(0.5 * avail - service.max_memory(), 0.25 * avail)
-    rotations = [p.rotation for p in doc]
+    rotations = [0] * n
+    for i, page in readers.good_pages(doc):
+        rotations[i] = page.rotation
     read_rotation = _reading_rotation(doc, rotations, threads, log)
     state = PageProgress()
     same = SamePages()
@@ -4204,25 +4471,41 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, serv
     def run_page(i, parts, func, *args):
         state.begin(i, parts)
         return func(*args, report=state.for_page(i))
-    font_xref = add_text_font(doc)
-    total_words = 0
+    font_xref = add_text_font(copy)
+    total_words, written, failed = 0, set(), {}          # failed: page -> its error
+
+    def reason(e):
+        """The error in one line, with its place if nobody expected it"""
+        where = [] if isinstance(e, OcrError) else traceback.extract_tb(e.__traceback__)[-1:]
+        return (str(e) or type(e).__name__) + "".join(f", {Path(f.filename).name}:{f.lineno}" for f in where)
+
+    def give_up(i, e):
+        """Page i keeps its content and gets no text layer."""
+        if STRICT:
+            raise e
+        failed[i] = e
+        log("  " + T("WARNING: Page {page} could not be read ({error}) and has no text layer.", page=i + 1, error=reason(e)) + "\n")
+        for x in (e, e.__cause__, e.__context__):          # (keeps the traceback, but not the page images in its frames)
+            if x is not None:
+                traceback.clear_frames(x.__traceback__)
 
     def write_page(i, words, template=()):
-        """Write the text layer of page i (the page still has rotation 0) and set its rotation. template: text of the slide
+        """Write the text layer of page i and set its rotation. template: text of the slide
         template as a block of its own after it (own lines, after the content of the slide when copying)."""
         nonlocal total_words
-        page = doc[i]
         t_write = time.perf_counter()
-        insert_words(page, words, font_xref)
-        if template:
-            insert_words(page, template, font_xref)
+        try:
+            for block in (words, template):                # (the page in doc has rotation 0, like the coordinates of the words)
+                if block and insert_words(doc[i], block, font_xref, copy, first=i not in written):
+                    written.add(i)
+        except Exception as e:                             # noqa: BLE001
+            give_up(i, e)
+            return
         TIMES.since("write", t_write)
-        rot = rotations[i]
         if auto_rotate:
-            dom = dominant_rotation(list(words) + list(template))
-            if dom is not None:
-                rot = dom
-        page.set_rotation(rot)
+            rot = dominant_rotation(list(words) + list(template))
+            if rot is not None and rot != rotations[i]:
+                copy.xref_set_key(copy.page_xref(i), "Rotate", str(rot))
         total_words += len(words) + len(template)
     with ThreadPoolExecutor(cpu) as tess_pool, ThreadPoolExecutor(page_workers) as page_pool:
         pending = []                  # (page, job, memory needed)
@@ -4238,19 +4521,21 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, serv
         # Slide template (logo, footer as an image): on slides (landscape display) the recognition reads its text anew on every slide; it is
         # unified across all slides (readers.TemplateText), so such slides are only written at the end. With accuracy "Best" the
         # template is also cropped away for PaddleOCR.
-        landscape = [(p.cropbox.width > p.cropbox.height) != (read_rotation[k] % 180 == 90) for k, p in enumerate(doc)]
+        landscape = [False] * n
+        for k, p in readers.good_pages(doc):
+            landscape[k] = (p.cropbox.width > p.cropbox.height) != (read_rotation[k] % 180 == 90)
         templates = readers.slide_templates(doc) if service is not None or any(landscape) else readers.NO_TEMPLATE
         template_text = (readers.TemplateText(templates.text, exact=lambda w: w.var != PADDLE_VAR)
                            if templates.text is not None and any(landscape)
                            and (templates.text < readers.FRAME_WHITE).any() else None)
-        image_pages = sum(inventory.own_image_content(p) for p in doc) if service is not None else 0
+        image_pages = sum(inventory.own_image_content(p) for _, p in readers.good_pages(doc)) if service is not None else 0
         if service is not None:
             service.pages = image_pages
         vl_on = _vl_on(service, vl)
         with_gpu = vl_on and readers.vl_available()       # otherwise only the handwriting is read by a model, on the processor
         if with_gpu and LINES_GPU:
             service.lines_on_gpu()            # starts in the background while the first pages are read
-        if formulas and with_gpu and FORMULAS_GPU:
+        if formulas and (with_gpu and FORMULAS_GPU or service.glm_formulas):
             service.formulas_on_gpu()           # likewise
         if (vl_on or service is not None and service.with_handwriting) and image_pages:
             service.vl_start_ahead()             # likewise (the model almost always reads along on pages with images of their own)
@@ -4258,10 +4543,22 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, serv
         def submit_more():
             nonlocal next_page, render_waits
             while next_page < n and len(pending) < page_workers + 1 and not render_waits:
-                page = doc[next_page]
-                page.set_rotation(0)
-                if next_page not in planned:
+                try:
+                    page = doc[next_page]
+                    page.set_rotation(0)
+                    if next_page not in planned and nothing_to_read(page):
+                        TIMES.pages_text_only += 1
+                        fut = Future()
+                        fut.set_result(([], {}))
+                        pending.append((next_page, fut, 0))
+                        next_page += 1
+                        continue
                     dpi = _render_dpi(page)
+                except Exception as e:                             # noqa: BLE001 – the page object itself is damaged
+                    give_up(next_page, e)
+                    next_page += 1
+                    continue
+                if next_page not in planned:
                     need = _page_memory(page.rect.width, page.rect.height, dpi)
                     # Accuracy "Best": PaddleOCR only on pages with images of their own (not on slides with just text whose only image is the
                     # logo of the template); its 200 dpi image is skipped there too
@@ -4284,7 +4581,9 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, serv
                     TIMES.since("render", t_render)
                 except Exception as e:                             # noqa: BLE001
                     if not _out_of_memory(e):
-                        raise                                      # damaged page, for example: report it normally
+                        give_up(next_page, e)                      # damaged page, for example
+                        next_page += 1
+                        continue
                     _release(e)
                     if pending:
                         render_waits = True       # try again as soon as a running page is finished
@@ -4315,7 +4614,7 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, serv
                             small.template = templates.frame
                             TIMES.since("render", t_render)
                         except Exception as e:                     # noqa: BLE001
-                            if not _out_of_memory(e):
+                            if STRICT and not _out_of_memory(e):
                                 raise
                             _release(e)               # page without PaddleOCR then
                     # The reader services count from the beginning, in their order in ocr_page_paddle (formulas, PaddleOCR,
@@ -4341,7 +4640,8 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, serv
                 next_page += 1
 
         submit_more()
-        done_pages = 0
+        done_pages = 0                # without the pages given up
+        read_twice = set()            # pages whose reading with the modules failed
         last = (None, None)           # last reported progress and activities
         while pending:
             if cancel and cancel():
@@ -4368,12 +4668,30 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, serv
                 low_memory = False
                 try:
                     words, _ = fut.result()
+                    fix_ai(words)
                 except OcrTimeout as e:                            # all main variants hang
                     log("  " + T("WARNING: Page {page} could not be read ({error}) and has no text layer.", page=i + 1, error=e) + "\n")
                     words = []
                 except Exception as e:                             # noqa: BLE001
                     if not _out_of_memory(e):
-                        raise
+                        if STRICT or _aborted.is_set():
+                            raise
+                        if service is None or i in read_twice:
+                            give_up(i, e)
+                        else:                                      # an error in what the modules returned must not cost the page
+                            read_twice.add(i)
+                            log("  " + T("Note: Page {page} is read again without the modules ({error}).", page=i + 1, error=reason(e)) + "\n")
+                            _release(e)
+                            try:
+                                pimg = render_page(doc[i], planned[i][0])
+                                pimg.rotation, pimg.fraktur_mode = read_rotation[i], fraktur
+                                pending.append((i, page_pool.submit(run_page, i, ("s1", "s2"), ocr_page, pimg, tess_pool, threads, fast), planned[i][1]))
+                                del pimg
+                                continue
+                            except Exception as e2:                # noqa: BLE001
+                                give_up(i, e2)
+                        state.end(i)
+                        continue
                     _release(e)                                    # free the image of the failed reading
                     low_memory = True
                 if low_memory:
@@ -4390,6 +4708,12 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, serv
                     except OcrTimeout as e:
                         log("  " + T("WARNING: Page {page} could not be read ({error}) and has no text layer.", page=i + 1, error=e) + "\n")
                         words = []
+                    except Exception as e:                         # noqa: BLE001
+                        if _aborted.is_set():
+                            raise
+                        give_up(i, e)
+                        state.end(i)
+                        continue
                 render_waits = False                               # memory has become free
                 later = False
                 if landscape[i] and template_text is not None:
@@ -4406,12 +4730,17 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, serv
                            + ([T("image rectified")] if any(w.var == UNWARPED_VAR for w in words) else []))
                     log("  " + Tn(len(words), "Page {page}: {n} word ({how})", "Page {page}: {n} words ({how})", page=i + 1, how=", ".join(how)) + "\n")
             submit_more()
+            if len(failed) == n or len(failed) >= GIVE_UP_AFTER and not done_pages:
+                raise next(iter(failed.values()))
             part, active_pages = state.state()
+            part += len(failed)
             if progress and done_pages + part != last[0]:
                 progress(done_pages + part, n)
             if activity and active_pages != last[1]:
                 activity(active_pages)
             last = done_pages + part, active_pages
+    if len(failed) == n:
+        raise next(iter(failed.values()))
     if activity:
         activity([])
     TIMES.pages_same = same.hits
@@ -4427,7 +4756,7 @@ def _process_doc(doc, progress, cancel, auto_rotate, fast=False, log=print, serv
             write_page(i, ws, vw)
         if template_text.spots:
             log("  " + T("Recurring text (logos etc.): {n} places read the same way on all pages", n=template_text.spots) + "\n")
-    return n, total_words
+    return n, total_words, written
 
 
 class ReadingSession:
@@ -4482,7 +4811,10 @@ def process_pdf(src, dst, log=print, progress=None, cancel=None, auto_rotate=Tru
 
     TIMES.reset()
     with tempfile.TemporaryDirectory() as tmp:
-        doc = pymupdf.open(src)
+        # Two documents from the same file: pages are loaded and drawn in doc, and copy gets the text layers. When MuPDF loads and draws a page, it adds
+        # objects of its own to the document (the appearance of annotations that have none, form fields); written into the same document, their numbers
+        # collided with those of the text layer, and a yellow highlight disappeared
+        doc, copy = _open_pdf(src), None
         try:
             if doc.needs_pass:
                 raise OcrError(T("The PDF is password-protected."))
@@ -4491,7 +4823,9 @@ def process_pdf(src, dst, log=print, progress=None, cancel=None, auto_rotate=Tru
                 stripped = Path(tmp) / "stripped.pdf"
                 if strip_old_ocr(src, stripped, log):
                     doc.close()
-                    doc = pymupdf.open(stripped)
+                    src, doc = stripped, _open_pdf(stripped)
+            copy = _open_pdf(src)
+            _load_everything(copy)
             if fraktur == "always" and FRAKTUR_LANG:
                 log("  " + T("Blackletter: every page is also read with the blackletter model.") + "\n")
             elif fraktur != "off" and not FRAKTUR_LANG:
@@ -4523,33 +4857,40 @@ def process_pdf(src, dst, log=print, progress=None, cancel=None, auto_rotate=Tru
                         if session is not None:
                             session.service = service
                     service.with_formulas = formulas
-                    service.with_handwriting = readers.glm_available() and (formulas or _vl_on(service, vl))
-                    lacking = service.with_handwriting and _memory_lacking(readers.PADDLE_RESERVE + readers.HW_RESERVE, total, free, promised)
+                    alone = readers.glm_available()               # GLM-OCR also reads the handwriting; next to Qwen only the formulas
+                    service.with_handwriting = alone and (formulas or _vl_on(service, vl))
+                    service.glm_formulas = not alone and formulas and readers.hw_folder() is not None
+                    lacking = ((service.with_handwriting or service.glm_formulas)
+                               and _memory_lacking(readers.PADDLE_RESERVE + readers.HW_RESERVE, total, free, promised))
                     if lacking:
-                        service.with_handwriting = vl = False
+                        service.with_handwriting = service.glm_formulas = False
+                        vl = False if alone else vl
                         log("  " + T("Note: Not enough free memory for GLM-OCR (free: {free} GB, needed: about {gb} GB). Reading without it; "
                                      "closing other programs helps.", free=decimal(lacking[0] / 2 ** 30), gb=decimal(lacking[1] / 2 ** 30)) + "\n")
                 else:
                     log("  " + T("Note: {reason} Reading without PaddleOCR.", reason=why) + "\n")
             cv_threads = cv2.getNumThreads()
             try:
-                n, total_words = _process_doc(doc, progress, cancel, auto_rotate, fast, log, service, activity,
-                                              fraktur, formulas and service is not None, vl)
+                n, total_words, written = _process_doc(doc, copy, progress, cancel, auto_rotate, fast, log, service, activity,
+                                                       fraktur, formulas and service is not None, vl)
             finally:
                 cv2.setNumThreads(cv_threads)              # (_process_doc sets them according to the number of pages)
                 if service is not None and session is None:
                     service.close()
             t_save = time.perf_counter()
-            # garbage=2, not 3: level 3 merges identical objects, including identical empty page nodes (partial export from
-            # PowerPoint with Acrobat PDFMaker), which are then in the page tree several times; qpdf/pikepdf and strict programs
-            # reject the file ("Loop detected in /Pages structure"), browsers display it anyway
-            doc.save(dst, garbage=2, deflate=True)
+            _save(copy, dst)
+            if lost := _lost_pages(dst, written):
+                raise OcrError(T("The text layer of page {page} could not be saved.", page=lost[0] + 1))
             TIMES.since("save", t_save)
             log("  " + T("Computing time by stage (parallel pages added up): {times}", times=TIMES.text()) + "\n")
             if TIMES.pages_same:
                 log("  " + T("{k} of {n} pages have the same images as an earlier one and were not read again", k=TIMES.pages_same, n=n) + "\n")
+            if TIMES.pages_text_only:
+                log("  " + T("{k} of {n} pages show only real text, there is nothing to recognize", k=TIMES.pages_text_only, n=n) + "\n")
             if service is not None and TIMES.pages_without_paddle:
                 log("  " + T("PaddleOCR not needed on {k} of {n} pages (no image with content of its own)", k=TIMES.pages_without_paddle, n=n) + "\n")
-        finally:
-            doc.close()     # otherwise the temporary file stays locked (Windows)
+        finally:            # otherwise the temporary file stays locked (Windows)
+            doc.close()
+            if copy is not None:
+                copy.close()
     return n, total_words

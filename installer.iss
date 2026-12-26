@@ -74,6 +74,7 @@ Name: "desktop"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:A
 [InstallDelete]
 ; Clean up what earlier versions had there; settings, own words and downloaded modules stay
 Type: filesandordirs; Name: "{app}\_internal"
+Type: filesandordirs; Name: "{app}\tesseract"
 Type: filesandordirs; Name: "{app}\source"
 Type: filesandordirs; Name: "{app}\quellcode"
 Type: files; Name: "{app}\*.cmd"

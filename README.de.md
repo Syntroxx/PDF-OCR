@@ -14,7 +14,7 @@ markieren und kopieren lässt. Die Seiten sehen aus wie vorher.
 - **Leicht zu prüfen:** Das Fenster zeigt jede Seite mit den erkannten Wörtern und ihrem Text.
 - **Formeln** werden lesbarer Text wie `√(5² + 2²) = √29`.
 - **Handschrift** auf jedem PC, auch in Tabellen (optional): das Bildmodell Qwen auf einer NVIDIA-Grafikkarte, sonst das kleinere
-  GLM-OCR, das dann auch die Formeln liest.
+  GLM-OCR. Formeln liest GLM-OCR auf jedem PC am besten.
 - Oberfläche auf Deutsch und Englisch.
 
 ## Installieren
@@ -62,7 +62,7 @@ Alle Schalter stehen in der [Anleitung](docs/LIESMICH.txt).
 Unter Windows mit Python 3.12 (64 Bit):
 
 1. `pip install --require-hashes -r build_requirements.txt`
-2. Tesseract 5 ([Fassung der UB Mannheim](https://github.com/UB-Mannheim/tesseract/wiki)) und
+2. [Tesseract 5.5.6](https://github.com/tesseract-ocr/tesseract/releases/tag/5.5.6) und
    [Inno Setup 7](https://jrsoftware.org/isinfo.php) installieren.
 3. `python build_portable.py --download-parts` baut `PDF-OCR_portable.zip` und `PDF-OCR_Setup.exe` neben dem Projektordner.
 
