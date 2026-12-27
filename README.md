@@ -72,24 +72,12 @@ change, so the build takes them from an earlier release and verifies their check
 
 Texts of the user interface are in English in the code; `texts_de.py` contains the German ones.
 
-## Code signing policy
+## Privacy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
-
-*Not active yet: until the certificate is granted, the files are not signed.*
-
-- Committers and reviewers: [Syntroxx](https://github.com/Syntroxx)
-- Approvers: [Syntroxx](https://github.com/Syntroxx)
-
-Only files that GitHub Actions has built from this source code are signed, and each release is approved by hand. The programs of other
-projects that come with PDF-OCR, such as Tesseract and Python, are not signed with this certificate.
-
-**Privacy policy:** This program will not transfer any information to other networked systems unless specifically requested by the user or
-the person installing or operating it. Your PDFs never leave your computer. PDF-OCR goes online only to download the modules you choose and
-when you check for updates. It then contacts GitHub
-([privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)), for handwriting also
-Hugging Face ([privacy policy](https://huggingface.co/privacy)), and for handwriting on an NVIDIA graphics card also PyPI
-([privacy notice](https://policies.python.org/pypi.org/Privacy-Notice/)) and paddlepaddle.org.cn.
+Your PDFs never leave your computer. PDF-OCR goes online only to download the modules you choose and when you check for updates. It then
+contacts GitHub ([privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)), for
+GLM-OCR and Qwen also Hugging Face ([privacy policy](https://huggingface.co/privacy)), and for handwriting on an NVIDIA graphics card also
+PyPI ([privacy notice](https://policies.python.org/pypi.org/Privacy-Notice/)) and paddlepaddle.org.cn.
 
 ## License
 

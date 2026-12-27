@@ -55,7 +55,7 @@ RUNTIME = re.compile(r"(vcruntime|msvcp|msvcr|vcomp|concrt|vccorlib)\d+\w*\.dll$
 
 
 def version_info(target):
-    """Writes to target what Windows shows for PDF-OCR.exe under Properties → Details (SignPath requires it for signing)"""
+    """Writes to target what Windows shows for PDF-OCR.exe under Properties → Details"""
     number = (*map(int, VERSION.split(".")), 0)
     fields = {"CompanyName": "Syntroxx", "FileDescription": NAME, "FileVersion": VERSION, "InternalName": NAME, "LegalCopyright": "Syntroxx, GNU AGPL-3.0",
               "OriginalFilename": f"{NAME}.exe", "ProductName": NAME, "ProductVersion": VERSION}
