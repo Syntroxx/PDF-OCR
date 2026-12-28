@@ -21,20 +21,22 @@ from readers import good_pages
 def ocr_words_of(page):
     """Words of the invisible OCR text layer of a result page: [(word, Rect)] in the order of the layer.
     Only text set invisibly (render mode 3) counts, not the text of the PDF itself; words are separated at
-    spaces and text sections. Coordinates as in page.get_text(), without the rotation of the page."""
+    spaces, at text sections and where the next character stands elsewhere (no space follows a hyphen at the
+    end of a line). Coordinates as in page.get_text(), without the rotation of the page."""
     out = []
     for t in page.get_texttrace():
         if t.get("type") != 3:
             continue
-        word, box = "", None
-        for c in list(t["chars"]) + [(32, 0, 0, (0, 0, 0, 0))]:
-            if chr(c[0]).isspace():
-                if word:
-                    out.append((word, box))
+        word, box, last = "", None, None
+        for code, _, _, r in list(t["chars"]) + [(32, 0, 0, (0, 0, 0, 0))]:
+            space = chr(code).isspace()
+            if word and (space or max(r[0] - last[2], last[0] - r[2], r[1] - last[3], last[1] - r[3]) > 0.3 * t["size"]):
+                out.append((word, box))
                 word, box = "", None
-            else:
-                word += chr(c[0])
-                box = pymupdf.Rect(c[3]) if box is None else box | pymupdf.Rect(c[3])
+            if not space:
+                word += chr(code)
+                box = pymupdf.Rect(r) if box is None else box | pymupdf.Rect(r)
+                last = r
     return out
 
 

@@ -44,6 +44,7 @@ import pymupdf
 
 import readers
 import lexicon
+import word_order
 from language import T, Tn, decimal
 
 # program folder: next to the .exe (portable version) or next to this script
@@ -960,8 +961,10 @@ def vote(words, weights, valid_bonus=0.6, min_single_conf=40):
 
 def reading_order(words):
     """Sorts words into reading order. Words with an anchor (from variant 0) keep Tesseract's
-    order; the others are placed next to the nearest anchored word of the same line."""
+    order; the others are placed next to the nearest anchored word of the same line. (A quick order to
+    look at neighbours; the text layer has a better one of its own, see word_order.py.)"""
     anchored = [w for w in words if w.order is not None]
+    place = {id(w): w.order for w in words}
     # Words of a recognized formula line without an anchor stay together and in the order of the formula: only the first one
     # looks for a place, the others follow it (ordered one by one by position, "√(7x + 11) = x - 3" became "- √(7x + 11) 3 = x")
     formula_lines = collections.defaultdict(list)
@@ -990,15 +993,15 @@ def reading_order(words):
             if best_d is None or score < best_d:
                 best, best_d = a, score
         if best is None:
-            w.order = (10 ** 6, round(w.y0), round(w.x0))
+            place[id(w)] = (10 ** 6, round(w.y0), round(w.x0))
         else:
             after = best_d < 1e5
-            w.order = best.order + ((0.5,) if after else (-0.5,))
+            place[id(w)] = best.order + ((0.5,) if after else (-0.5,))
     for ws in formula_lines.values():
-        head = ws[0].order
+        head = place[id(ws[0])]
         for k, w in enumerate(ws):
-            w.order = head + (k,)
-    return sorted(words, key=lambda w: w.order)
+            place[id(w)] = head + (k,)
+    return sorted(words, key=lambda w: place[id(w)])
 
 
 def dedupe(words):
@@ -2514,8 +2517,9 @@ def _formula_places(lines, old_words):
         zs = heap(max(bl.values(), key=len))
         b = joined_up([a_box[a] for _, a in zs])
         reach = max(0, lengths[j][k] - len(zs)) * b.width / len(zs)   # as wide as the word still lacks characters
-        zs = sorted(z for v in bl.values() for z in v
-                    if b.x0 - reach <= (a_box[z[1]].x0 + a_box[z[1]].x1) / 2 <= b.x1 + reach and side_by_side(a_box[z[1]], b))
+        own = set(zs)                                     # (stay in any case: a dash can have a box without height, which overlaps nothing)
+        zs = sorted(z for v in bl.values() for z in v if z in own or
+                    b.x0 - reach <= (a_box[z[1]].x0 + a_box[z[1]].x1) / 2 <= b.x1 + reach and side_by_side(a_box[z[1]], b))
         core[(j, k)] = zs
     # Words without a match: if their core (letters and digits, "(1;" -> "1"; without any the whole word, "=") occurs exactly
     # once among the remaining old characters, they lie there. The line reader reads the entries of a vector line by line
@@ -2552,7 +2556,13 @@ def _formula_places(lines, old_words):
                 x1 = min(x1, cores[anchors[nr + 1]].x0)
             boxes[k] = pymupdf.Rect(x0, b.y0, x1, b.y1)
         cw = sum(cores[k].width for k in anchors) / max(1, sum(len(core[(j, k)]) for k in anchors))
-        height = sorted(cores[k].height for k in anchors)[len(anchors) // 2]
+        height = sorted(cores[k].height for k in anchors)[len(anchors) // 2] or max(cores[k].height for k in anchors)
+        if not height:                                    # nothing but dashes: that is no line to go by
+            out.append(None)
+            continue
+        for k in anchors:
+            if not boxes[k].height:                       # a dash without height is as tall as its line, otherwise it would not be written
+                boxes[k] = pymupdf.Rect(boxes[k].x0, boxes[k].y0 - height / 2, boxes[k].x1, boxes[k].y0 + height / 2)
         k = 0
         while k < len(ws):
             if boxes[k] is not None:
@@ -3929,6 +3939,12 @@ def _same_line(a, b):
     return ov >= 0.5 * min(a.x1 - a.x0, b.x1 - b.x0) and (b.y0 >= a.y0 if a.rot == 270 else b.y1 <= a.y1)
 
 
+def _hyphenated(a, b):
+    """Is a the first part of a word that goes on with b on the next line? Then no space follows, otherwise PDF programs do not join the two and
+    do not find the word when searching"""
+    return len(a.text) > 2 and a.text[-1] in "-\u2010\u00ad" and a.text[-2].isalpha() and b.text[:1].islower() and a.rot == b.rot and not _same_line(a, b)
+
+
 _DIR = {0: ((1, 0), (0, -1)), 90: ((0, -1), (-1, 0)), 180: ((-1, 0), (0, 1)), 270: ((0, 1), (1, 0))}
 
 
@@ -3976,7 +3992,12 @@ def insert_words(page, words, font_xref, copy=None, first=True):
     words of a line share baseline and type size, with real spaces in between.
     copy: write into the same page of this document (see process_pdf) instead of into the page itself; first: not for a second block of words there.
     -> has anything been written?"""
-    words = reading_order(words)
+    try:
+        words = word_order.text_layer_order(words)
+    except Exception:                                      # noqa: BLE001 – better in a poorer order than without text
+        if STRICT:
+            raise
+        words = reading_order(words)
     if not words:
         return False
     assign_lines(words)
@@ -3986,7 +4007,7 @@ def insert_words(page, words, font_xref, copy=None, first=True):
         text = "".join(c for c in w.text if ord(c) < 0x10000)
         if not text:
             continue
-        if k + 1 < len(words):
+        if k + 1 < len(words) and not _hyphenated(w, words[k + 1]):
             text += " "     # also before a line break, in every reading direction: otherwise closely neighbouring words
                             # stick together (vertical axis label, page lying sideways: "AntwortAntwort")
         if w.rot in (0, 180):

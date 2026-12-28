@@ -551,6 +551,10 @@ def paddle_words(lines, px_per_pt, rejected=None):
             chars = [((lbox[0], lbox[1] + k * step, lbox[2], lbox[1] + (k + 1) * step) if vertical else
                       (lbox[0] + k * step, lbox[1], lbox[0] + (k + 1) * step, lbox[3]))
                      for k, c in enumerate(text) if not c.isspace()]
+        if chars and not vertical and max(c[3] - c[1] for c in chars) < 0.25 * (lbox[3] - lbox[1]):
+            # The parts reach from the upper left to the lower right corner of the line. If it rises by its own height, nothing is left
+            # between the two: such words had no height, were not written, and in a formula the page lost its modules
+            chars = [(c[0], lbox[1], c[2], lbox[3]) for c in chars]
         if quad and len(quad) == 4 and not vertical:
             chars = [_onto_line(c, quad) for c in chars]
         line_rect = tuple(v / px_per_pt for v in lbox)

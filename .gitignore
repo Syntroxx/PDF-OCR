@@ -12,6 +12,7 @@
 !/readers.py
 !/paddle_reader.py
 !/lexicon.py
+!/word_order.py
 !/worker.py
 !/preview.py
 !/settings_view.py
