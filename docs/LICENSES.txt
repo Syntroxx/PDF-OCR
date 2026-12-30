@@ -27,6 +27,22 @@ Downloaded only if you switch on handwriting
   PaddlePaddle for CUDA, PaddleOCR, PaddleX and the model PP-DocLayoutV4 (Apache-2.0)
   Qwen3.5-9B (Apache-2.0), GGUF files by Unsloth
   llama.cpp (MIT) with the CUDA libraries by NVIDIA (NVIDIA license)
-  Without a suitable NVIDIA card instead: GLM-OCR by Z.ai (MIT), GGUF files by ggml-org; PP-DocLayout_plus-L by PaddlePaddle (Apache-2.0); llama.cpp (MIT)
+  Without a suitable NVIDIA card instead: GLM-OCR (MIT, see below), PP-DocLayout_plus-L by PaddlePaddle (Apache-2.0), llama.cpp (MIT)
+
+GLM-OCR for German handwriting
+  The model is GLM-OCR by Z.ai (https://huggingface.co/zai-org/GLM-OCR, GGUF files by ggml-org), changed for PDF-OCR: trained further on German
+  handwriting. Like the original, it is under the MIT license. The handwriting is from these data sets:
+  German Line- and Word-Level Handwriting Dataset by Thomas Burghardt and Ahmad Alzin, ScaDS.AI (CC BY 4.0, https://doi.org/10.5281/zenodo.18301532),
+    cut into text blocks, distorted and scaled for training
+  german_handwriting by FH Südwestfalen (Academic Free License 3.0, https://huggingface.co/datasets/fhswf/german_handwriting), treated the same way
+
+  MIT License. Copyright (c) 2026 Z.ai
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"),
+  to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense,
+  and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions: The above
+  copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS
+  IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+  PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+  ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 The setup program was created with Inno Setup by Jordan Russell and Martijn Laan (https://jrsoftware.org).

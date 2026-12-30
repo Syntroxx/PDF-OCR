@@ -1899,22 +1899,26 @@ def detect_orientation(gray, scale, threads, deadline=None, sure=False):
     return ((360 - cw) % 360,) + script
 
 
-def _orientation_by_reading(gray, scale, threads):
+def _orientation_by_reading(gray, scale, threads, pool=None, upright=None, deadline=None):
     """Orientation of a scan by readability: one reading per rotation (variant ORIENTATION_READING); the rotation (counterclockwise,
     as in detect_orientation) with clearly the most certain, valid text counts, otherwise None. On forms and tables with little
     running text, orientation detection (OSD) likes to confuse 90° and 270°, but text read upside down gives hardly any valid
     words ("apjundsıseg" instead of "Basispunkte"). Only lines that are horizontal in the respective orientation count: Tesseract
     itself recognizes lines lying sideways as vertical text and reads them correctly in one of the two orientations; otherwise
-    180° and 270° would be level."""
+    180° and 270° would be level. pool: for the readings (otherwise one of its own); upright: words of this variant if the image has already
+    been read as it lies; deadline: of the page."""
+    limit = STAGE2_TIMEOUT if deadline is None else min(STAGE2_TIMEOUT, deadline - time.monotonic())
+    if limit < 1:
+        return None
     _, dpi, cfg, _, pre = STAGE1[ORIENTATION_READING]
     f = _cap(dpi, gray.shape, scale) / 72 / scale
     img = resize_to(gray, f)
     if pre:
         img = pre(img)
-    with ThreadPoolExecutor(4) as pool:                # the four readings at the same time (before the pages are read)
-        jobs = {rot: pool.submit(ocr_words, cv2.rotate(img, _ROTATE[rot]) if rot else img, scale * f, rot, ORIENTATION_READING, 3,
-                                 cfg, threads, timeout=STAGE2_TIMEOUT) for rot in (0, 90, 180, 270)}
-    amount = {}
+    with contextlib.nullcontext(pool) if pool else ThreadPoolExecutor(4) as p:      # the readings at the same time
+        jobs = {rot: p.submit(ocr_words, cv2.rotate(img, _ROTATE[rot]) if rot else img, scale * f, rot, ORIENTATION_READING, 3,
+                              cfg, threads, timeout=limit) for rot in (0, 90, 180, 270) if rot or upright is None}
+    amount = {} if upright is None else {0: quality([w for w in upright if w.rot % 360 == 0])}
     for rot, job in jobs.items():
         try:
             amount[rot] = quality([w for w in job.result() if (w.rot + rot) % 360 == 0])
@@ -1934,7 +1938,7 @@ def _reading_rotation(doc, rotations, threads, log=print):
     certain report counts without it: it would not have decided any of the checked ones differently but costs about 10 s per sample on large
     book pages). If at least two samples agree and none contradicts (a page that is certainly upright contradicts too, an uncertain
     one does not), the rotation applies to all these pages; for a single such page only after the trial reading. A single wrong
-    page among many is still caught by _ocr_upright."""
+    page among many is caught by _ocr_upright, in the same two steps."""
     scans = [i for i, p in readers.good_pages(doc) if p.rect.get_area() <= ORIENTATION_MAX_PT2 and not p.get_text("words")]
     n = len(scans)
     if not n:
@@ -3324,7 +3328,9 @@ def _ocr_upright(gray, scale, mask, pool, threads, fast=False, report=None, imag
     reported = False                                    # has the OSD itself reported Fraktur?
     if suspicious(words1):
         report("s1", 0.0, T("checking the orientation"))
-        turn, script, script_conf = detect_orientation(gray, pimg.scale, threads, deadline)
+        turn, script, script_conf = detect_orientation(gray, pimg.scale, threads, deadline, sure=True)
+        if turn is None and gray.size <= ORIENTATION_MAX_PT2 * pimg.scale ** 2:      # uncertain, as on forms, tables and pages with little text
+            turn = _orientation_by_reading(gray, pimg.scale, threads, pool, [w for w in stage1 if w.var == ORIENTATION_READING] or None, deadline)
         tz = TIMES.since("osd", tz)
         reported = script == "Fraktur" and script_conf >= FRAKTUR_CONFIDENCE
         fraktur = bool(FRAKTUR_LANG) and reported

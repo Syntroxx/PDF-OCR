@@ -155,7 +155,10 @@ class SettingsView(tk.Frame):
                 card = ui.Card(s)
                 card.pack(fill="x", pady=(0, ui.px(4)))
                 button = ui.Button(card.body, "", lambda n=name: self.app.module_button(n), min_width=110)
-                button.pack(side="right", padx=(ui.px(24), 0))
+                newer = name in self.app.outdated              # then this button updates it, and another one removes it
+                button.pack(side="right", padx=(ui.px(8 if newer else 24), 0))
+                if newer:
+                    ui.Button(card.body, T("Remove"), lambda n=name: self.app.remove_module(n), kind="flat").pack(side="right", padx=(ui.px(24), 0))
                 left = tk.Frame(card.body, bg=ui.CARD)
                 left.pack(side="left", fill="x", expand=True)
                 self._text(left, T(title), 14, ui.TEXT).pack(fill="x")

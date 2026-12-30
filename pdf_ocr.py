@@ -10,7 +10,7 @@ If a module is missing (PaddleOCR, formulas, handwriting), the setting that need
 The texts here are in English and go through T() (language.py, German in texts_de.py).
 """
 
-__version__ = "2.9.0"      # MAJOR.MINOR.PATCH; build_portable.py puts it into the manuals
+__version__ = "2.10.0"      # MAJOR.MINOR.PATCH; build_portable.py puts it into the manuals
 
 import atexit
 import contextlib
@@ -60,6 +60,7 @@ DEFAULTS = {"suffix": "_OCR", "accuracy": "best", "auto_rotate": True, "open_fol
             "view": {"zoom": "width", "words": True, "text": False},       # document view (preview.py)
             "language": "auto",                               # "auto": like Windows, otherwise "de" or "en"
             "to_download": [],                                 # modules whose download continues at the next start
+            "offered": "",                                   # newer model that has been pointed out once
             "dark": None}                                    # None: theme as set in Windows
 
 
@@ -407,6 +408,8 @@ class App(tk.Tk):
             messagebox.showerror(T("Installation incomplete"), "\n".join(problems))
         elif self.settings["to_download"]:           # wanted by the installer or interrupted when the program was closed
             self.after(500, lambda: self.download_modules(self.settings["to_download"]))
+        elif self.outdated and self.settings["offered"] != modules.newest("hw"):
+            self.after(1500, self._offer_model)
 
     # ------------------------------------------------------------------ Window
     def _place_window(self):
@@ -645,6 +648,7 @@ class App(tk.Tk):
         there, nvidia = {"paddleocr": self.paddle_ok, "formulas": self.formulas_ok, "vl": qwen, "hw": glm}, readers.has_nvidia()
         self.missing = [n for n in modules.NAMES if not there[n] and modules.downloadable(n) and (nvidia or n != "vl")]
         self.nvidia = nvidia                                    # GLM-OCR is then only for formulas: offered under "Modules", not under "Recognition"
+        self.outdated = ["hw"] if self.writer == "GLM-OCR" and modules.outdated("hw") else []      # newer model for handwriting; next to Qwen it is not needed
 
     def download_state(self, name):
         """Line below the setting for a missing module: what turning it on does, or how far the download is"""
@@ -679,6 +683,9 @@ class App(tk.Tk):
             return self.download_state(name) if name in self.module_text else T("not installed, {amount} download", amount=modules.amount(modules.missing_bytes(name))), T("Download")
         if self.module_leaving:
             return T("removing …") if name == self.module_leaving or name in modules.dependents(self.module_leaving) else T("installed"), ""
+        if name in self.outdated:
+            text = T("installed, better model available ({amount})", amount=modules.amount(modules.missing_bytes(name)))
+            return f"{self.module_text[name]}\n{text}" if name in self.module_text else text, T("Update now")
         g = self.module_sizes.get(name)
         text = T("installed, uses {amount}", amount=modules.amount(g)) if g else T("installed")
         if name == "formulas" and self.glm_formulas:
@@ -690,10 +697,20 @@ class App(tk.Tk):
     def module_button(self, name):
         if name in self.module_queue:
             self.cancel_modules(name)
-        elif name in self.missing:
+        elif name in self.missing or name in self.outdated:
             self.download_modules([name])
         else:
             self.remove_module(name)
+
+    def _offer_model(self):
+        """Point out once that there is a better model for handwriting; later it is only in the settings"""
+        if self.notice.visible:                                 # "PDF-OCR is now version …", for example: after that
+            self.after(1000, self._offer_model)
+            return
+        self.settings["offered"] = modules.newest("hw")
+        self.store_settings()
+        self.notice.show(T("There is a better model for handwriting ({amount}).", amount=modules.amount(modules.missing_bytes("hw"))), duration=None,
+                           actions=[(T("Update now"), lambda: self.download_modules(["hw"]))])
 
     def remove_module(self, name):
         """Delete after asking, together with the modules that need it. For the program it is gone immediately, the space is freed in the background."""
@@ -755,7 +772,7 @@ class App(tk.Tk):
     def download_modules(self, names):
         """Download modules and what they need (PaddleOCR first), one after the other in the background"""
         for n in modules.NAMES:
-            if n in self.missing and n not in self.module_queue and (n in names or any(n in modules.NEEDS[m] for m in names)):
+            if n not in self.module_queue and (n in self.missing and (n in names or any(n in modules.NEEDS[m] for m in names)) or n in self.outdated and n in names):
                 self.module_queue.append(n)
                 self.module_text.pop(n, None)
                 self.var_module[n].set(True)
@@ -823,15 +840,16 @@ class App(tk.Tk):
                     self._write_module(n)
                 if not self.in_settings:               # the reason is already shown there
                     self.notice.show(T("{module} could not be downloaded: {reason}", module=T(MODULE_NAMES[name]), reason=reason), duration=None,
-                                       actions=[(T("Settings"), lambda: self.show_setting("recognition"))])
+                                       actions=[(T("Settings"), lambda: self.show_setting("modules" if name in self.outdated else "recognition"))])
             else:                                           # there: the switch for downloading becomes the real one
                 self.module_sizes.clear()
-                formulas_before = self.formulas_ok
+                formulas_before, updated = self.formulas_ok, name in self.outdated
                 self._check_modules()
-                if name == "formulas" or name == "hw" and (self.writer == "Qwen" or not formulas_before):      # next to Qwen, GLM-OCR only reads formulas
-                    self.var_formulas.set(True)
-                if name == "vl" or name == "hw" and self.writer == "GLM-OCR":      # (for "paddleocr" the choice is already "Best")
-                    self.var_vl.set(True)
+                if not updated:                                 # otherwise the switches stay as they are
+                    if name == "formulas" or name == "hw" and (self.writer == "Qwen" or not formulas_before):      # next to Qwen, GLM-OCR only reads formulas
+                        self.var_formulas.set(True)
+                    if name == "vl" or name == "hw" and self.writer == "GLM-OCR":      # (for "paddleocr" the choice is already "Best")
+                        self.var_vl.set(True)
                 self.store_settings()
                 self.notice.show(T("{module} is downloaded and will be used from now on.", module=T(MODULE_NAMES[name])))
                 ui.crossfade(self, lambda: self._rebuild(ui.IS_DARK))

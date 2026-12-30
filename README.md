@@ -14,7 +14,7 @@ the text. The pages look the same as before.
 - **Easy to check:** the window shows every page with the recognized words and their text.
 - **Formulas** become readable text such as `√(5² + 2²) = √29`.
 - **Handwriting** on any PC, also in tables (optional): the Qwen vision model on an NVIDIA graphics card, otherwise the smaller
-  GLM-OCR. For formulas, GLM-OCR is the best reader on any PC.
+  GLM-OCR, trained further on German handwriting for this program. For formulas, GLM-OCR is the best reader on any PC.
 - User interface in English and German.
 
 ## Install
@@ -39,10 +39,10 @@ scans. Every word counts, including numbers and formulas.
 |---|---|
 | Printed, German: 80 pages from 53 documents | 97 % |
 | Printed, English: 40 pages from 28 documents | 96 % |
-| Handwriting, German: 48 pages from an open data set, Qwen on an NVIDIA graphics card | 92 % |
-| The same pages, GLM-OCR without such a card | 82 % |
-| Handwriting in tables, German: 36 pages composed from that data set, Qwen | 73 % |
-| The same pages, GLM-OCR | 63 % |
+| Handwriting, German: 77 pages by different people from an open data set, Qwen on an NVIDIA graphics card | 92 % |
+| The same pages, GLM-OCR without such a card | 84 % |
+| Handwriting in tables, German: 36 pages composed from another open data set, Qwen | 73 % |
+| The same pages, GLM-OCR (trained on other lines by the same writers) | 71 % |
 
 Numbers for accuracy "Best".
 

@@ -14,7 +14,7 @@ markieren und kopieren lässt. Die Seiten sehen aus wie vorher.
 - **Leicht zu prüfen:** Das Fenster zeigt jede Seite mit den erkannten Wörtern und ihrem Text.
 - **Formeln** werden lesbarer Text wie `√(5² + 2²) = √29`.
 - **Handschrift** auf jedem PC, auch in Tabellen (optional): das Bildmodell Qwen auf einer NVIDIA-Grafikkarte, sonst das kleinere
-  GLM-OCR. Formeln liest GLM-OCR auf jedem PC am besten.
+  GLM-OCR, für dieses Programm mit deutscher Handschrift nachtrainiert. Formeln liest GLM-OCR auf jedem PC am besten.
 - Oberfläche auf Deutsch und Englisch.
 
 ## Installieren
@@ -39,10 +39,10 @@ mittelmäßige Scans aussieht. Jedes Wort zählt, auch Zahlen und Formeln.
 |---|---|
 | Gedruckt, Deutsch: 80 Seiten aus 53 Dokumenten | 97 % |
 | Gedruckt, Englisch: 40 Seiten aus 28 Dokumenten | 96 % |
-| Handschrift, Deutsch: 48 Seiten aus einem offenen Datensatz, Qwen auf einer NVIDIA-Grafikkarte | 92 % |
-| Dieselben Seiten, GLM-OCR ohne eine solche Karte | 82 % |
-| Handschrift in Tabellen, Deutsch: 36 aus diesem Datensatz zusammengesetzte Seiten, Qwen | 73 % |
-| Dieselben Seiten, GLM-OCR | 63 % |
+| Handschrift, Deutsch: 77 Seiten verschiedener Personen aus einem offenen Datensatz, Qwen auf einer NVIDIA-Grafikkarte | 92 % |
+| Dieselben Seiten, GLM-OCR ohne eine solche Karte | 84 % |
+| Handschrift in Tabellen, Deutsch: 36 aus einem anderen offenen Datensatz zusammengesetzte Seiten, Qwen | 73 % |
+| Dieselben Seiten, GLM-OCR (mit anderen Zeilen derselben Personen trainiert) | 71 % |
 
 Angaben für Genauigkeit „Maximal“.
 

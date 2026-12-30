@@ -42,7 +42,7 @@ Modules
   during setup, or download them later in the settings under "Modules". That page also shows how much space they use and lets you
   remove them again. An interrupted download continues the next time you start the program. The portable ZIP already contains
   PaddleOCR and formulas. GLM-OCR also reads formulas, faster and more accurately, even next to Qwen; with it, you do not need the module
-  for them.
+  for them. If a new version of PDF-OCR brings a better model for handwriting, "Update now" downloads just that; the old one works until then.
 
 
 Updates
