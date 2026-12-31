@@ -53,6 +53,8 @@ en.Handwriting=Handwriting on the NVIDIA graphics card (10 GB, downloaded by the
 de.Handwriting=Handschrift mit der NVIDIA-Grafikkarte (10 GB, lädt das Programm nach der Installation)
 en.HandwritingCpu=Handwriting and formulas (1.6 GB, downloaded by the program after setup)
 de.HandwritingCpu=Handschrift und Formeln (1,6 GB, lädt das Programm nach der Installation)
+en.Kurrent=Old German handwriting: Kurrent and Sütterlin (1.1 GB, downloaded by the program after setup)
+de.Kurrent=Alte deutsche Schrift: Kurrent und Sütterlin (1,1 GB, lädt das Programm nach der Installation)
 en.PathTooLong=This folder path is too long. Please choose a shorter one.
 de.PathTooLong=Dieser Ordnerpfad ist zu lang. Bitte einen kürzeren wählen.
 en.SettingsToo=Also delete your settings and your own word list?
@@ -67,6 +69,7 @@ Name: "folien"; Description: "{cm:Paddle}"; Types: auswahl; Flags: checkablealon
 Name: "folien\formeln"; Description: "{cm:Formulas}"; Types: auswahl; Flags: dontinheritcheck
 Name: "folien\handschrift"; Description: "{cm:Handwriting}"; Check: HasNvidia; Flags: dontinheritcheck
 Name: "folien\handschriftcpu"; Description: "{cm:HandwritingCpu}"; Check: not HasNvidia; Flags: dontinheritcheck
+Name: "folien\kurrent"; Description: "{cm:Kurrent}"; Flags: dontinheritcheck
 
 [Tasks]
 Name: "desktop"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -109,6 +112,8 @@ Type: filesandordirs; Name: "{app}\paddle_gpu"
 Type: filesandordirs; Name: "{app}\paddle_gpu.neu"
 Type: filesandordirs; Name: "{app}\handschrift"
 Type: filesandordirs; Name: "{app}\handschrift.neu"
+Type: filesandordirs; Name: "{app}\kurrent"
+Type: filesandordirs; Name: "{app}\kurrent.neu"
 Type: filesandordirs; Name: "{app}\laden"
 Type: filesandordirs; Name: "{app}\entfernt"
 Type: files; Name: "{app}\first_start.json"
@@ -200,7 +205,8 @@ begin
   WizardSelectComponents(Choice('folien', Paddle) + ',' +
     Choice('folien\formeln', Paddle and DirExists(Folder + 'paddle\modelle\official_models\PP-FormulaNet_plus-L')) + ',' +
     Choice('folien\handschrift', Paddle and DirExists(Folder + 'paddle_gpu\qwen')) + ',' +
-    Choice('folien\handschriftcpu', Paddle and DirExists(Folder + 'handschrift')));
+    Choice('folien\handschriftcpu', Paddle and DirExists(Folder + 'handschrift')) + ',' +
+    Choice('folien\kurrent', Paddle and DirExists(Folder + 'kurrent')));
 end;
 
 { Summary before installing: without the setup type, there is only one }
@@ -221,7 +227,7 @@ begin
     RenameFile(Folder + 'eigene_woerter.txt', Folder + 'own_words.txt');
 end;
 
-{ Handed over to the program: the language if it is not the one of Windows, and the handwriting recognition it still has to download }
+{ Handed over to the program: the language if it is not the one of Windows, and the models for handwriting it still has to download }
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Language, Windows, ToDownload: String;
@@ -236,9 +242,16 @@ begin
   if Missing('settings.json') and Missing('einstellungen.json') and (ActiveLanguage <> Windows) then      { (the second up to version 2.6) }
     Language := '"language": "' + ActiveLanguage + '"';
   if WizardIsComponentSelected('folien\handschrift') and Missing('paddle_gpu\qwen') then
-    ToDownload := '"to_download": ["vl"]';
+    ToDownload := '"vl"';
   if WizardIsComponentSelected('folien\handschriftcpu') and Missing('handschrift') then
-    ToDownload := '"to_download": ["hw"]';
+    ToDownload := '"hw"';
+  if WizardIsComponentSelected('folien\kurrent') and Missing('kurrent') then begin
+    if ToDownload <> '' then
+      ToDownload := ToDownload + ', ';
+    ToDownload := ToDownload + '"kurrent"';
+  end;
+  if ToDownload <> '' then
+    ToDownload := '"to_download": [' + ToDownload + ']';
   if (Language <> '') and (ToDownload <> '') then
     Language := Language + ', ';
   if Language + ToDownload <> '' then

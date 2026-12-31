@@ -29,6 +29,12 @@ Downloaded only if you switch on handwriting
   llama.cpp (MIT) with the CUDA libraries by NVIDIA (NVIDIA license)
   Without a suitable NVIDIA card instead: GLM-OCR (MIT, see below), PP-DocLayout_plus-L by PaddlePaddle (Apache-2.0), llama.cpp (MIT)
 
+Downloaded only if you switch on old German handwriting (folder "kurrent")
+  Kurrent Transcriber 1B by 13fragments (CC BY-SA 4.0, https://huggingface.co/13fragments/kurrent-transcriber-1b), unchanged GGUF files of version 1.2.
+    It is based on LightOnOCR-3-1B by LightOn (Apache-2.0) and LightOnOCR-3-1B Historic German Handwriting by b-straub (CC BY-SA 4.0). The file
+    kurrent\NOTICE names the data sets it was trained on
+  llama.cpp (MIT)
+
 GLM-OCR for German handwriting
   The model is GLM-OCR by Z.ai (https://huggingface.co/zai-org/GLM-OCR, GGUF files by ggml-org), changed for PDF-OCR: trained further on German
   handwriting. Like the original, it is under the MIT license. The handwriting is from these data sets:

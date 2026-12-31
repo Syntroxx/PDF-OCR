@@ -186,12 +186,18 @@ latest_id = 0
 for line in sys.stdin:
     try:
         request = json.loads(line)
+        if "certain" in request:                        # how sure is Qwen of the first words of this block? (is this a script it can read?)
+            image, (x0, y0, x1, y1) = remembered[request["certain"]][0], [max(0, round(v)) for v in request["box"]]
+            text, sure, tokens, _ = qwen.certain(image[y0:y1, x0:x1]) if qwen is not None else ("", 0.0, 0, False)
+            send({"certain": sure, "tokens": tokens, "text": text})
+            continue
         if "read" in request:
             nr = request["read"]
             image, all_blocks, layout = remembered[nr] if request.get("more") else remembered.pop(nr)
             boxes, blocks = request.get("boxes") or [], []
             if boxes and qwen is not None:
-                blocks = qwen.transcribe(image, [b for b in all_blocks if any(_same(b[1], x) for x in boxes)], QWEN_TABLE if request.get("table") else None)
+                blocks = qwen.transcribe(image, [b for b in all_blocks if any(_same(b[1], x) for x in boxes)], QWEN_TABLE if request.get("table") else None,
+                                         bool(request.get("sure")))
             elif boxes:
                 STATE.update(mode="read", layout=layout, boxes=boxes)
                 try:

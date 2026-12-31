@@ -62,6 +62,8 @@ DE = {
     "Writes formulas as readable text. Needs PaddleOCR.": "Schreibt Formeln als lesbaren Text. Braucht PaddleOCR.",
     "Handwriting recognition with Qwen": "Handschrifterkennung mit Qwen",
     "Reads handwriting on the NVIDIA graphics card. Needs PaddleOCR.": "Liest Handschrift auf der NVIDIA-Grafikkarte. Braucht PaddleOCR.",
+    "Old German handwriting": "Alte deutsche Schrift",
+    "Reads Kurrent and Sütterlin, even without an NVIDIA graphics card. Needs PaddleOCR.": "Liest Kurrent und Sütterlin, auch ohne NVIDIA-Grafikkarte. Braucht PaddleOCR.",
     "Handwriting recognition with GLM-OCR": "Handschrifterkennung mit GLM-OCR",
     "Formula recognition with GLM-OCR": "Formelerkennung mit GLM-OCR",
     "Reads formulas faster and more accurately than the module “Formula recognition”. Needs PaddleOCR.":
@@ -128,6 +130,8 @@ DE = {
         "Schreibt Formeln als lesbaren Text, z. B. √(5² + 2²) = √29. GLM-OCR braucht dafür wenige Sekunden je Formel.",
     "Writes formulas as readable text, e.g. √(5² + 2²) = √29. About 8 seconds per formula, much faster with a graphics card.":
         "Schreibt Formeln als lesbaren Text, z. B. √(5² + 2²) = √29. Rund 8 Sekunden je Formel, mit Grafikkarte viel schneller.",
+    "Pages in Kurrent or Sütterlin, the old German scripts, are read by the Kurrent Transcriber model, in a few seconds to a minute per page depending on the computer.":
+        "Seiten in Kurrent oder Sütterlin, den alten deutschen Schreibschriften, liest das Modell Kurrent Transcriber, je nach Rechner in wenigen Sekunden bis einer Minute je Seite.",
     "Pages that look like handwriting are also read by the GLM-OCR model, in ten seconds to two minutes per page depending on the computer.":
         "Seiten, die nach Handschrift aussehen, liest zusätzlich das Modell GLM-OCR, je nach Rechner in zehn Sekunden bis zwei Minuten je Seite.",
     "Pages that look like handwriting are also read by the Qwen model on the NVIDIA graphics card, 20 to 40 seconds per page. Formulas and PaddleOCR then run there too.":
@@ -329,6 +333,7 @@ DE = {
     "waiting for the handwriting model": "wartet auf das Handschrift-Modell",
     "starting the handwriting model": "Handschrift-Modell startet",
     "reading handwriting": "Handschrift lesen",
+    "reading old German handwriting": "alte deutsche Schrift lesen",
     "reading blackletter": "Fraktur lesen",
     "reading a distorted image rectified": "verzerrtes Bild entzerrt lesen",
     "with PaddleOCR": "mit PaddleOCR",
@@ -395,10 +400,15 @@ DE = {
     "Note: Qwen does not start ({error}).": "Hinweis: Qwen startet nicht ({error}).",
     "Note: The graphics unit failed; the processor now reads the handwriting.":
         "Hinweis: Die Grafikeinheit ist ausgefallen, Handschrift liest jetzt der Prozessor.",
+    "Note: Not enough free memory for old German handwriting (free: {free} GB, needed: about {gb} GB). Reading without it; closing other programs helps.":
+        "Hinweis: Zu wenig freier Arbeitsspeicher für alte deutsche Schrift (frei: {free} GB, nötig etwa {gb} GB). Gelesen wird ohne das Modell; andere Programme zu schließen hilft.",
     "Note: Not enough free memory for GLM-OCR (free: {free} GB, needed: about {gb} GB). Reading without it; closing other programs helps.":
         "Hinweis: Zu wenig freier Arbeitsspeicher für GLM-OCR (frei: {free} GB, nötig etwa {gb} GB). Gelesen wird ohne GLM-OCR; andere Programme zu schließen hilft.",
     "Note: The handwriting model does not start ({error}). Handwriting is read without it.":
         "Hinweis: Das Handschrift-Modell startet nicht ({error}). Handschrift liest das Programm ohne es.",
+    "Note: The model for old German handwriting failed ({error}), it is read without it.": "Hinweis: Das Modell für alte deutsche Schrift ist gescheitert ({error}), gelesen wird ohne es.",
+    "Old German handwriting, read by Kurrent Transcriber: page {pages}": "Alte deutsche Schrift, gelesen von Kurrent Transcriber: Seite {pages}",
+    "Old German handwriting, read by Kurrent Transcriber: pages {pages}": "Alte deutsche Schrift, gelesen von Kurrent Transcriber: Seiten {pages}",
     "Note: GLM-OCR does not start ({error}), the formulas are read without it.": "Hinweis: GLM-OCR startet nicht ({error}), die Formeln werden ohne GLM-OCR gelesen.",
     "Note: GLM-OCR failed ({error}), the formulas of one page are read without it.":
         "Hinweis: GLM-OCR ist gescheitert ({error}), die Formeln einer Seite werden ohne GLM-OCR gelesen.",

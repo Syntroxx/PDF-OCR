@@ -4,14 +4,15 @@
   formulas   recognize formulas: two models in paddle\\modelle\\official_models (needs "paddleocr")
   vl         handwriting with a graphics card: PaddlePaddle for CUDA, Qwen and llama.cpp (folder "paddle_gpu", needs "paddleocr")
   hw         GLM-OCR and llama.cpp (folder "handschrift", needs "paddleocr"): handwriting and formulas without such a card, only formulas next to Qwen
+  kurrent    Kurrent Transcriber and llama.cpp (folder "kurrent", needs "paddleocr"): old German handwriting (Kurrent, Sütterlin), on any computer
 
 paddleocr and formulas are chosen in the installer (installer.iss) or later in the settings (pdf_ocr.py); the portable ZIP contains them.
-The program itself always downloads vl and hw. Without a window:  PDF-OCR.exe --download paddleocr formulas vl
+The program itself always downloads vl, hw and kurrent. Without a window:  PDF-OCR.exe --download paddleocr formulas vl
 If a new version of the program brings a better model for hw, it is offered for download; the old one works until then (outdated).
 
 Where from: paddleocr and formulas as a ZIP from a GitHub release, with address, size and SHA-256 in modules.json (written by build_portable.py).
-vl: the packages in exactly the versions from gpu_requirements.txt (pypi.org, paddlepaddle.org.cn), Qwen and llama.cpp with a fixed size
-and SHA-256 (QWEN_FILES). An interrupted download continues where it was.
+vl: the packages in exactly the versions from gpu_requirements.txt (pypi.org, paddlepaddle.org.cn); the models and llama.cpp with a fixed size
+and SHA-256 (QWEN_FILES, HW_FILES, KURRENT_FILES). An interrupted download continues where it was.
 
 A module is created under a preliminary name and only gets its real one when it is complete, so the program never sees half a module.
 For vl, a copy of the bundled Python gets the packages for the graphics card; it needs no installed Python, and the program folder can be
@@ -41,9 +42,11 @@ DOWNLOADS = HERE / "laden"                                  # downloads that hav
 GPU, GPU_NEW = HERE / "paddle_gpu", HERE / "paddle_gpu.neu"
 REMOVED = HERE / "entfernt"                            # modules moved here until they are deleted
 HANDWRITING, HANDWRITING_NEW = HERE / "handschrift", HERE / "handschrift.neu"
-NAMES = {"paddleocr": "PaddleOCR", "formulas": "Recognize formulas", "vl": "Handwriting (graphics card)", "hw": "Recognize handwriting"}      # vl: Qwen, hw: GLM-OCR
+KURRENT, KURRENT_NEW = HERE / "kurrent", HERE / "kurrent.neu"
+NAMES = {"paddleocr": "PaddleOCR", "formulas": "Recognize formulas", "vl": "Handwriting (graphics card)", "hw": "Recognize handwriting",      # vl: Qwen, hw: GLM-OCR
+         "kurrent": "Old German handwriting"}
 OLD_NAMES = {"folien": "paddleocr", "formeln": "formulas", "hs": "hw"}              # up to version 2.6; still valid without a window
-NEEDS = {"paddleocr": (), "formulas": ("paddleocr",), "vl": ("paddleocr",), "hw": ("paddleocr",)}
+NEEDS = {"paddleocr": (), "formulas": ("paddleocr",), "vl": ("paddleocr",), "hw": ("paddleocr",), "kurrent": ("paddleocr",)}
 
 LLAMA = "https://github.com/ggml-org/llama.cpp/releases/download/b13655/"                # MIT licence; plus CUDA libraries from NVIDIA
 QWEN = "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/"    # Apache-2.0
@@ -63,6 +66,13 @@ HW_FILES = [
     (LAYOUT + "inference.pdiparams", 129307978, "24ca3e2e442164505e250deef59f7ee9a54ea12dd32875c9cd6155d959dc97da"),
     (GLM + "mmproj-GLM-OCR-German-handwriting-Q8_0.gguf", 484403648, "7174715fae617d22214b8d55ea8693a6f831aa179624a7cc2e23dc5adedd3a5e"),
     (GLM + "GLM-OCR-German-handwriting-Q8_0.gguf", 950433408, "86b78beabc8f5bcafbab19905029bc04afb0f4aec3d3ec87ee1bcbad90b11d2b"),
+]
+TRANSCRIBER = "https://huggingface.co/13fragments/kurrent-transcriber-1b-GGUF/resolve/5c4c1d14df017c3f2d3de792c01db807d0a1a91f/"      # CC BY-SA 4.0
+KURRENT_FILES = [
+    HW_FILES[0],
+    (TRANSCRIBER + "NOTICE", 10061, "50e3c42fb1a429ca1646c555da58dad9c229fcef9b0d8183f7d6524be1260bb3"),        # who made it, and from what
+    (TRANSCRIBER + "mmproj-q8_0.gguf", 449453632, "0dc5c0685d72dfd7b3d56425ff6ed9f3e5dd7a90984e230e4189e04fb11d9f86"),
+    (TRANSCRIBER + "text-q8_0.gguf", 639445056, "14c00ac4a776014e2c5bd5422765087405bfde242d4e4c81e7f43a700f497a6a"),
 ]
 # Only what llama-server needs, not the other programs in the ZIP
 QWEN_NEEDS = ("llama-server.exe", "llama-server-impl.dll", "llama-common.dll", "llama.dll", "mtmd.dll", "libomp.dll", "ggml", "cublas",
@@ -129,8 +139,8 @@ def bundled():
 
 def downloadable(name):
     """Can the module be downloaded here? (Whether it is missing is known to readers.py, whether there is a graphics card to graphics_card())"""
-    if name in ("vl", "hw"):
-        return (name == "hw" or (HERE / "gpu_requirements.txt").is_file()) and (bundled() or "paddleocr" in catalog())
+    if name in ("vl", "hw", "kurrent"):
+        return (name != "vl" or (HERE / "gpu_requirements.txt").is_file()) and (bundled() or "paddleocr" in catalog())
     return name in catalog()
 
 
@@ -142,8 +152,8 @@ def download_size(name):
     """So many bytes the module downloads"""
     if name == "vl":
         return int(PACKAGES + sum(g for _, g, _ in QWEN_FILES))
-    if name == "hw":
-        return sum(g for _, g, _ in HW_FILES)
+    if name in ("hw", "kurrent"):
+        return sum(g for _, g, _ in _local(name)[0])
     return catalog().get(name, {}).get("size", 0)
 
 
@@ -152,15 +162,21 @@ def _place(folder, url):
     return folder / ("layout" if url.startswith(LAYOUT) else "") / _file_name(url)
 
 
-def _installed(url, size):
-    """Does the installed module hw have this file, or, for a ZIP, what was unpacked from it?"""
-    p = _place(HANDWRITING, url)
+def _local(name):
+    """(files, folder, folder during setup) of a module that llama.cpp runs on any computer: hw or kurrent"""
+    return (HW_FILES, HANDWRITING, HANDWRITING_NEW) if name == "hw" else (KURRENT_FILES, KURRENT, KURRENT_NEW)
+
+
+def _installed(folder, url, size):
+    """Does the installed module have this file, or, for a ZIP, what was unpacked from it?"""
+    p = _place(folder, url)
     return p.with_name("llama-server.exe").is_file() if p.suffix == ".zip" else p.is_file() and p.stat().st_size == size
 
 
-def _hw_files():
-    """What a download of hw consists of: everything, or only what has changed since it was installed"""
-    return [f for f in HW_FILES if not _installed(*f[:2])]
+def _new_files(name):
+    """What a download of hw or kurrent consists of: everything, or only what has changed since it was installed"""
+    files, folder, _ = _local(name)
+    return [f for f in files if not _installed(folder, *f[:2])]
 
 
 def newest(name):
@@ -170,7 +186,7 @@ def newest(name):
 
 def outdated(name):
     """Is there a newer model for the installed module? The program also works with the old one."""
-    return name == "hw" and HANDWRITING.is_dir() and bool(_hw_files())
+    return name in ("hw", "kurrent") and _local(name)[1].is_dir() and bool(_new_files(name))
 
 
 def missing_bytes(name):
@@ -179,8 +195,8 @@ def missing_bytes(name):
         if name == "vl":
             q = (GPU if GPU.is_dir() else GPU_NEW) / "qwen.neu"
             return download_size(name) - sum(p.stat().st_size for p in q.glob("*") if p.suffix in (".teil", ".gguf"))
-        if name == "hw":
-            files = [(_place(HANDWRITING_NEW, url), size) for url, size, _ in _hw_files()]
+        if name in ("hw", "kurrent"):
+            files = [(_place(_local(name)[2], url), size) for url, size, _ in _new_files(name)]
             return sum(size - sum(q.stat().st_size for q in (p, p.with_name(p.name + ".teil")) if q.is_file()) for p, size in files)
         return download_size(name) - (DOWNLOADS / f"{name}.zip.teil").stat().st_size
     except OSError:
@@ -458,43 +474,58 @@ def _download_model(files, new, notify, cancelled):
         notify(done)
 
 
-def _download_hw(notify, cancelled):
-    """hw: llama.cpp, layout model and GLM-OCR, then a trial. It also decides whether the graphics unit reads (hw_reader.py, geraet.json).
+def _download_local(name, notify, cancelled):
+    """hw and kurrent: llama.cpp and the model (hw also needs a layout model), then a trial. It also decides whether the graphics unit reads (geraet.json).
     If there is a newer model for an installed module, only that is downloaded; the old one reads until the new one has passed the trial."""
-    files = _hw_files()
+    every, folder, new_folder = _local(name)
+    files = _new_files(name)
     if not files:
         return
-    needed = {_file_name(url) for url, *_ in HW_FILES}
-    for p in HANDWRITING_NEW.glob("*.gguf*"):                    # begun with an older version of the program: hw_reader.py must not find two models
+    needed = {_file_name(url) for url, *_ in every}
+    for p in new_folder.glob("*.gguf*"):                    # begun with an older version of the program: there must not be two models
         if p.name.removesuffix(".teil") not in needed:
             p.unlink()
     total = sum(g for _, g, _ in files)
-    _check_space(missing_bytes("hw") + 0.5e9)
-    _download_model(files, HANDWRITING_NEW, lambda done: notify(T("downloading: {progress}", progress=of_total(done, total)), done / total * 0.95), cancelled)
+    _check_space(missing_bytes(name) + 0.5e9)
+    _download_model(files, new_folder, lambda done: notify(T("downloading: {progress}", progress=of_total(done, total)), done / total * 0.95), cancelled)
     notify(T("Testing: processor or graphics unit …"), 0.96)
-    for p in HANDWRITING_NEW.glob("*.entpackt"):
+    for p in new_folder.glob("*.entpackt"):
         p.unlink()
-    for p in list(HANDWRITING.rglob("*")):                      # what has not changed
-        new = HANDWRITING_NEW / p.relative_to(HANDWRITING)
+    for p in list(folder.rglob("*")):                      # what has not changed
+        new = new_folder / p.relative_to(folder)
         if p.is_file() and not new.exists() and (p.suffix != ".gguf" or p.name in needed):
             new.parent.mkdir(exist_ok=True)
             shutil.copy2(p, new)
-    reader = next(p for p in (HERE / "source" / "hw_reader.py", HERE / "hw_reader.py") if p.is_file())
-    code, last_lines = _run([readers.paddle_python(), "-I", "-X", "utf8", reader, HANDWRITING_NEW, readers.hw_threads(), "--probe"], cancelled,
-                           PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK="True")
-    if code:
+    reason = _trial(name, new_folder, cancelled)
+    if reason is not None:
         raise Failure(T("The test failed. Usually there is not enough memory (4 GB must be free): close other programs and try again.")
-                     + (f" ({last_lines[-1][:200]})" if last_lines else ""))
-    while HANDWRITING.is_dir():
+                     + (f" ({reason[:200]})" if reason else ""))
+    while folder.is_dir():
         try:
-            _exchange(HANDWRITING_NEW, HANDWRITING)
+            _exchange(new_folder, folder)
             break
         except PermissionError:                                 # the old one is reading
             notify(T("waiting until recognition has finished …"), 0.98)
             _pause(1, cancelled)
     else:
-        _move_in(HANDWRITING_NEW, HANDWRITING)
+        _move_in(new_folder, folder)
     clean_up()
+
+
+def _trial(name, folder, cancelled):
+    """Read a sample with the new module -> None, or why it did not work"""
+    if name == "kurrent":
+        try:
+            readers.OldScriptService.trial(folder, cancelled)
+        except (OSError, RuntimeError, StopIteration) as e:
+            return str(e)
+        if cancelled():
+            raise Cancelled
+        return None
+    reader = next(p for p in (HERE / "source" / "hw_reader.py", HERE / "hw_reader.py") if p.is_file())
+    code, last_lines = _run([readers.paddle_python(), "-I", "-X", "utf8", reader, folder, readers.hw_threads(), "--probe"], cancelled,
+                           PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK="True")
+    return None if not code else last_lines[-1] if last_lines else ""
 
 
 def _download_gpu(notify, cancelled):
@@ -542,8 +573,8 @@ def download(name, notify, cancelled=lambda: False):
     try:
         if name == "vl":
             _download_gpu(notify, cancelled)
-        elif name == "hw":
-            _download_hw(notify, cancelled)
+        elif name in ("hw", "kurrent"):
+            _download_local(name, notify, cancelled)
         else:
             _download_zip(name, notify, cancelled)
     except (OSError, zipfile.BadZipFile) as e:
@@ -560,7 +591,7 @@ def folders(name):
     """Folders of a downloaded module. Empty if it is missing or does not belong to this program folder (environment variables, the venv "paddle"
     of a development folder): then there is nothing to remove here."""
     models = HERE / "paddle" / "modelle" / "official_models"
-    return [p for p in {"paddleocr": [HERE / "paddle"] if bundled() else [], "vl": [GPU], "hw": [HANDWRITING],
+    return [p for p in {"paddleocr": [HERE / "paddle"] if bundled() else [], "vl": [GPU], "hw": [HANDWRITING], "kurrent": [KURRENT],
                         "formulas": [models / m for m in readers.FORMULA_MODELS] if bundled() else []}[name] if p.is_dir()]
 
 

@@ -33,12 +33,14 @@ Settings
                 with 10 GB or more, otherwise GLM-OCR on the built-in graphics unit or the processor (not quite as accurate),
                 also in tables.
                 The log under "Details" says which pages.
+  Old German    reads Kurrent and Sütterlin with a model of its own, Kurrent Transcriber, on any computer. The program notices such pages by itself;
+  handwriting   the log names them. It also makes mistakes: check important passages.
   Blackletter   reads old prints in Fraktur type. The program detects them by itself.
 
 
 Modules
 
-  Choose PaddleOCR (@PADDLEOCR_MB@), formulas (@FORMULAS_MB@) and handwriting (Qwen 10 GB or GLM-OCR 1.6 GB)
+  Choose PaddleOCR (@PADDLEOCR_MB@), formulas (@FORMULAS_MB@), handwriting (Qwen 10 GB or GLM-OCR 1.6 GB) and old German handwriting (1.1 GB)
   during setup, or download them later in the settings under "Modules". That page also shows how much space they use and lets you
   remove them again. An interrupted download continues the next time you start the program. The portable ZIP already contains
   PaddleOCR and formulas. GLM-OCR also reads formulas, faster and more accurately, even next to Qwen; with it, you do not need the module
@@ -67,8 +69,9 @@ Without a window
 
   PDF-OCR.exe --batch --accuracy=best --formulas OUTPUT_FOLDER file1.pdf file2.pdf
 
-  --accuracy=fast|normal|best   --formulas   --handwriting   --fraktur=auto|always|off   --language=de|en
-  PDF-OCR.exe --download paddleocr formulas hw  downloads modules (PaddleOCR, formulas, handwriting; vl instead of hw with an NVIDIA card).
+  --accuracy=fast|normal|best   --formulas   --handwriting   --old-script   --fraktur=auto|always|off   --language=de|en
+  PDF-OCR.exe --download paddleocr formulas hw  downloads modules (PaddleOCR, formulas, handwriting; vl instead of hw with an NVIDIA card;
+  kurrent for old German handwriting).
 
 
 Requirements

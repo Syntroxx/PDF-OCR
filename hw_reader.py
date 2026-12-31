@@ -9,6 +9,7 @@ Protocol as in vl_reader.py, one line of JSON per request and answer:
           {"layout": "page.png"}                          -> {"id": n, "blocks": [[kind, [x0, y0, x1, y1]], …]}
           {"read": n, "boxes": […], "more": true}         -> {"blocks": [[kind, box, text], …]}; without "more" the page is forgotten afterwards.
                                                              ("table": true changes nothing here: GLM-OCR reads tables best as text)
+          {"certain": n, "box": […]}                      -> {"certain": p, "tokens": m, "text": …}: how sure the model is of the first words of this block (0 to 1)
                                                              Once with "fell_back": true if the graphics unit failed and the processor continues
           {"formulas": "page.png"}                        -> {"formulas": [[LaTeX, score, [x0, y0, x1, y1]], …]} as from paddle_reader.py: the same model finds the formulas,
                                                              GLM-OCR reads them (2026-12-25: 0.5 to 3 instead of 10 seconds per formula, better on scans and handwriting)
@@ -20,7 +21,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -38,25 +38,11 @@ FORMULA_SCALE, FORMULA_PIXELS = 1.5, 1.5e6                        # images of fo
                                                                    # an open data set, 6.8 -> 2.3 % wrong characters; twice as large: 1.9 %, but worse on real pages
 FORMULA_WHOLE = 5e5                                               # larger ones (pixels at 200 dpi, about seven lines) are read line by line right away (see formulas_of)
 REMEMBERED_MAX = 32                                                # so many pages between layout and reading (pages run in parallel)
-# Vulkan is in a folder of its own and is only loaded if the graphics unit is to read: this way a faulty driver does not disturb the processor. The path
-# is relative to llama-server.exe (llama.cpp does not read it as UTF-8). Without COOPMAT2, an NVIDIA extension: with it, the 12th or 84th of 190 blocks
-# failed, without it none (b13655)
-VULKAN = {"GGML_BACKEND_PATH": "vulkan\\ggml-vulkan.dll", "GGML_VK_DISABLE_COOPMAT2": "1"}
 
 
 def send(obj):
     proto.write(json.dumps(obj, ensure_ascii=False) + "\n")
     proto.flush()
-
-
-def vulkan_devices():
-    """Graphics units llama.cpp can calculate on: ["Vulkan0", …]"""
-    try:
-        r = subprocess.run([str(FOLDER / "llama-server.exe"), "--list-devices"], env=environment(VULKAN), capture_output=True, text=True, errors="replace",
-                           timeout=60, stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        return [z.split(":")[0].strip() for z in r.stdout.splitlines() if z.strip().startswith("Vulkan") and ":" in z]
-    except (OSError, subprocess.SubprocessError):
-        return []
 
 
 def chosen_device():
@@ -122,7 +108,7 @@ def load_layout():
 
 transcriber = None
 try:
-    from transcriber import Transcriber, environment
+    from transcriber import VULKAN, Transcriber, vulkan_devices
     transcriber = start("" if "--probe" in sys.argv[3:] else chosen_device())     # right away: it loads while PaddlePaddle starts
     import cv2
     import numpy as np
@@ -223,7 +209,7 @@ def probe():
     if "123" not in text:
         raise RuntimeError(f"unexpected text: {text[:80]!r}")
     choice = ""
-    for g in vulkan_devices():
+    for g in vulkan_devices(FOLDER):
         transcriber.close()
         transcriber = start(g, fallback=False)
         try:
@@ -254,10 +240,15 @@ remembered, latest_id, reported = collections.OrderedDict(), 0, False           
 for line in sys.stdin:
     try:
         request = json.loads(line)
+        if "certain" in request:                                # how sure is GLM-OCR of the first words of this block? (is this a script it can read?)
+            image, (x0, y0, x1, y1) = remembered[request["certain"]][0], [max(0, round(v)) for v in request["box"]]
+            text, sure, tokens, _ = transcriber.certain(image[y0:y1, x0:x1])
+            send({"certain": sure, "tokens": tokens, "text": text})
+            continue
         if "read" in request:
             nr, boxes = request["read"], [[round(v) for v in b] for b in request.get("boxes") or []]
             image, blocks = remembered[nr] if request.get("more") else remembered.pop(nr)
-            answer = {"blocks": transcriber.transcribe(image, [b for b in blocks if b[1] in boxes]) if boxes else []}
+            answer = {"blocks": transcriber.transcribe(image, [b for b in blocks if b[1] in boxes], sure=bool(request.get("sure"))) if boxes else []}
             if transcriber.fell_back and not reported:
                 answer["fell_back"] = reported = True
             send(answer)

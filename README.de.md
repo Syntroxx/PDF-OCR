@@ -15,6 +15,8 @@ markieren und kopieren lässt. Die Seiten sehen aus wie vorher.
 - **Formeln** werden lesbarer Text wie `√(5² + 2²) = √29`.
 - **Handschrift** auf jedem PC, auch in Tabellen (optional): das Bildmodell Qwen auf einer NVIDIA-Grafikkarte, sonst das kleinere
   GLM-OCR, für dieses Programm mit deutscher Handschrift nachtrainiert. Formeln liest GLM-OCR auf jedem PC am besten.
+- **Alte deutsche Schrift** auf jedem PC (optional): Kurrent und Sütterlin in Briefen, Tagebüchern und Akten, gelesen vom Modell Kurrent
+  Transcriber.
 - Oberfläche auf Deutsch und Englisch.
 
 ## Installieren
@@ -43,6 +45,8 @@ mittelmäßige Scans aussieht. Jedes Wort zählt, auch Zahlen und Formeln.
 | Dieselben Seiten, GLM-OCR ohne eine solche Karte | 84 % |
 | Handschrift in Tabellen, Deutsch: 36 aus einem anderen offenen Datensatz zusammengesetzte Seiten, Qwen | 73 % |
 | Dieselben Seiten, GLM-OCR (mit anderen Zeilen derselben Personen trainiert) | 71 % |
+| Alte deutsche Schrift (Kurrent): 32 Seiten Zürcher Regierungsprotokolle, 1831 bis 1887, Kurrent Transcriber (unter anderem mit älteren Bänden dieser Reihe trainiert) | 96 % |
+| Kurrent von fremden Händen: 40 Seiten, zusammengesetzt aus einzelnen Zeilen der Protokolle des Schweizer Bundesrats, 1848 bis 1903 | 88 % |
 
 Angaben für Genauigkeit „Maximal“.
 
@@ -75,8 +79,8 @@ Code und Kommentare sind auf Englisch. Die deutschen Texte der Oberfläche stehe
 ## Datenschutz
 
 Die PDFs verlassen den Rechner nie. Online geht PDF-OCR nur, um ausgewählte Module zu laden und wenn man nach Updates sucht. Dann verbindet
-es sich mit GitHub ([Datenschutz](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)), für GLM-OCR
-und Qwen auch mit Hugging Face ([Datenschutz](https://huggingface.co/privacy)) und für Handschrift auf einer NVIDIA-Grafikkarte außerdem
+es sich mit GitHub ([Datenschutz](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)), für GLM-OCR,
+Qwen und alte deutsche Schrift auch mit Hugging Face ([Datenschutz](https://huggingface.co/privacy)) und für Handschrift auf einer NVIDIA-Grafikkarte außerdem
 mit PyPI ([Datenschutz](https://policies.python.org/pypi.org/Privacy-Notice/)) und paddlepaddle.org.cn.
 
 ## Lizenz

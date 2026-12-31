@@ -27,7 +27,8 @@ LANGUAGE_CHOICE = (("auto", "Same as Windows"), ("de", "Deutsch"), ("en", "Engli
 MODULE_CHOICE = (("paddleocr", "PaddleOCR", "Reads scans and images with accuracy “Best”."),
                ("formulas", "Formula recognition", "Writes formulas as readable text. Needs PaddleOCR."),
                ("hw", "Handwriting recognition with GLM-OCR", "Reads handwriting and formulas even without an NVIDIA graphics card. Needs PaddleOCR."),
-               ("vl", "Handwriting recognition with Qwen", "Reads handwriting on the NVIDIA graphics card. Needs PaddleOCR."))
+               ("vl", "Handwriting recognition with Qwen", "Reads handwriting on the NVIDIA graphics card. Needs PaddleOCR."),
+               ("kurrent", "Old German handwriting", "Reads Kurrent and Sütterlin, even without an NVIDIA graphics card. Needs PaddleOCR."))
 
 
 def accuracy_choice(app):
@@ -111,7 +112,9 @@ class SettingsView(tk.Frame):
                 ("vl", a.var_vl, a.writer == "Qwen", T("Pages that look like handwriting are also read by the Qwen model on the NVIDIA graphics card, "
                                                        "20 to 40 seconds per page. Formulas and PaddleOCR then run there too.")),
                 ("hw", a.var_vl, a.writer == "GLM-OCR", T("Pages that look like handwriting are also read by the GLM-OCR model, in ten seconds to two "
-                                                          "minutes per page depending on the computer."))):
+                                                          "minutes per page depending on the computer.")),
+                ("kurrent", a.var_script, a.script_ok, T("Pages in Kurrent or Sütterlin, the old German scripts, are read by the Kurrent Transcriber model, in a few "
+                                                         "seconds to a minute per page depending on the computer."))):
             if there:
                 self._row(s, name, T(modules.NAMES[name]), text, lambda p, v=var: ui.Toggle(p, v))
             elif name in a.missing and not (name == "hw" and a.nvidia):

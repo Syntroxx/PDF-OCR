@@ -1,8 +1,10 @@
 """A llama-server (llama.cpp) on this computer that transcribes images of text blocks: Qwen on the graphics card for vl_reader.py, GLM-OCR
-for hw_reader.py. It only listens on 127.0.0.1 with a random key and ends with the service that started it."""
+for hw_reader.py; or whole pages: Kurrent Transcriber for readers.OldScriptService. It only listens on 127.0.0.1 with a random key and ends with the
+process that started it."""
 import base64
 import ctypes
 import json
+import math
 import os
 import secrets
 import socket
@@ -43,6 +45,22 @@ def environment(*more, **single):
     for m in more:
         env.update(m)
     return {**env, **single}
+
+
+# Vulkan is in a folder of its own and is only loaded if the graphics unit is to read: this way a faulty driver does not disturb the processor. The path
+# is relative to llama-server.exe (llama.cpp does not read it as UTF-8). Without COOPMAT2, an NVIDIA extension: with it, the 12th or 84th of 190 blocks
+# failed, without it none (b13655)
+VULKAN = {"GGML_BACKEND_PATH": "vulkan\\ggml-vulkan.dll", "GGML_VK_DISABLE_COOPMAT2": "1"}
+
+
+def vulkan_devices(folder):
+    """Graphics units that the llama.cpp in this folder can calculate on: ["Vulkan0", …]"""
+    try:
+        r = subprocess.run([os.path.join(folder, "llama-server.exe"), "--list-devices"], env=environment(VULKAN), capture_output=True, text=True, errors="replace",
+                           timeout=60, stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return [z.split(":")[0].strip() for z in r.stdout.splitlines() if z.strip().startswith("Vulkan") and ":" in z]
+    except (OSError, subprocess.SubprocessError):
+        return []
 
 
 class Transcriber:
@@ -113,31 +131,33 @@ class Transcriber:
             time.sleep(0.2)
         raise RuntimeError("llama-server did not become ready")
 
-    def _block(self, image, task):
-        """An image of a block (BGR) -> text; "" for an answer that found no end (the model went round in circles)"""
+    def _ask(self, image, task, max_tokens, **more):
+        """Question about an image (BGR), with or without a task in words -> answer ("message", "finish_reason", …), {} if the image cannot be encoded"""
         ok, png = cv2.imencode(".png", image)
         if not ok:
-            return ""
-        tokens = min(self.image_max, image.shape[0] * image.shape[1] / self.tile)
+            return {}
         question = {"messages": [{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png.tobytes()).decode()}},
-            {"type": "text", "text": task}]}],
-            "temperature": 0, "cache_prompt": False, "chat_template_kwargs": {"enable_thinking": False},
-            "max_tokens": int(min(900, 150 + 6 * tokens))}   # (none of 1190 correct answers was longer)
-        a = json.load(self._fetch("/v1/chat/completions", json.dumps(question).encode(), self.time_limit))["choices"][0]
-        return (a["message"].get("content") or "") if a.get("finish_reason") == "stop" else ""
+            *([{"type": "text", "text": task}] if task else [])]}],
+            "temperature": 0, "cache_prompt": False, "chat_template_kwargs": {"enable_thinking": False}, "max_tokens": max_tokens, **more}
+        return json.load(self._fetch("/v1/chat/completions", json.dumps(question).encode(), self.time_limit))["choices"][0]
 
-    def read(self, images, task=None):
-        """[image of a block (BGR)] -> [text]. If the server crashes or does not answer, it is restarted and reads the image again."""
-        texts = []
-        while len(texts) < len(images):
+    def _block(self, image, task, sure=False):
+        """An image of a block (BGR) -> text; "" for an answer that found no end (the model went round in circles). sure: -> (text, how sure the model is of it)"""
+        tokens = min(self.image_max, image.shape[0] * image.shape[1] / self.tile)
+        a = self._ask(image, task, int(min(900, 150 + 6 * tokens)), **(self.PROBABILITIES if sure else {}))      # (none of 1190 correct answers was longer)
+        text = (a["message"].get("content") or "") if a.get("finish_reason") == "stop" else ""
+        return (text, self._sureness(a)[0]) if sure else text
+
+    def _reliably(self, action, otherwise):
+        """action(). If the server crashes or does not answer, it is restarted and tries again; otherwise: result if it is alive but cannot do it"""
+        while True:
             try:
-                texts.append(self._block(images[len(texts)], task or self.task))
-            except urllib.error.HTTPError:              # the server is alive but cannot read this image: skip the block
-                if self.fallback is not None:
-                    self._fall_back()
-                    continue
-                texts.append("")
+                return action()
+            except urllib.error.HTTPError:              # the server is alive but cannot read this image
+                if self.fallback is None:
+                    return otherwise
+                self._fall_back()
             except (OSError, ValueError, KeyError, IndexError):
                 if self.fallback is not None:
                     self._fall_back()
@@ -147,15 +167,34 @@ class Transcriber:
                 self.restarts += 1
                 self._start()
                 self.wait_ready()
-        return texts
 
-    def transcribe(self, image, blocks, task=None):
-        """[[kind, box], …] of a page (BGR) -> [[kind, box, text], …]: every block cut out on its own; task instead of the usual one (tables)"""
+    def read(self, images, task=None, sure=False):
+        """[image of a block (BGR)] -> [text], with sure [(text, how sure the model is of it)]"""
+        return [self._reliably(lambda image=image: self._block(image, task or self.task, sure), ("", 0.0) if sure else "") for image in images]
+
+    PROBABILITIES = dict(logprobs=True, top_logprobs=1)
+
+    @staticmethod
+    def _sureness(answer):
+        """(mean probability of the tokens of an answer from 0 to 1, their number)"""
+        p = [t["logprob"] for t in ((answer.get("logprobs") or {}).get("content") or [])]
+        return (math.exp(sum(p) / len(p)) if p else 0.0), len(p)
+
+    def certain(self, image, max_tokens=64, **more):
+        """Read an image (BGR) and say how sure the model is -> (text, mean probability of its tokens from 0 to 1, number of tokens, finished?)"""
+        def action():
+            a = self._ask(image, self.task, max_tokens, **self.PROBABILITIES, **more)
+            return (a.get("message") or {}).get("content") or "", *self._sureness(a), a.get("finish_reason") == "stop"
+        return self._reliably(action, ("", 0.0, 0, False))
+
+    def transcribe(self, image, blocks, task=None, sure=False):
+        """[[kind, box], …] of a page (BGR) -> [[kind, box, text], …]: every block cut out on its own; task instead of the usual one (tables).
+        sure: -> [[kind, box, text, how sure the model is of it], …]"""
         h, w = image.shape[:2]
         clipped = [(kind, box, [max(0, int(box[0])), max(0, int(box[1])), min(w, int(box[2])), min(h, int(box[3]))]) for kind, box in blocks]
         clipped = [(kind, box, r) for kind, box, r in clipped if r[2] - r[0] >= 4 and r[3] - r[1] >= 4]
-        texts = self.read([image[r[1]:r[3], r[0]:r[2]] for _, _, r in clipped], task)
-        return [[kind, box, t] for (kind, box, _), t in zip(clipped, texts)]
+        texts = self.read([image[r[1]:r[3], r[0]:r[2]] for _, _, r in clipped], task, sure)
+        return [[kind, box, *(t if sure else (t,))] for (kind, box, _), t in zip(clipped, texts)]
 
     def close(self):
         if self.proc is not None and self.proc.poll() is None:

@@ -46,6 +46,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,7 +56,7 @@ import numpy as np
 import pymupdf
 
 import lexicon
-from language import T
+from language import T, decimal
 
 HERE = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 PADDLE_DPI = 200          # resolution of the page image for PaddleOCR (as measured in the experiment)
@@ -851,6 +852,7 @@ def merge_readings(p_words, t_words, record=None, seen=None):
 FORMULA_MODELS = ("PP-DocLayout_plus-L", "PP-FormulaNet_plus-L")   # as in paddle_reader.py
 FORMULA_TIMEOUT = 900      # s per page for the formula recognition (~8 s per formula on a laptop without a graphics card)
 FORMULA_RESERVE = 2.5 * 2 ** 30   # additional memory of the reader service with the formula models loaded
+SCRIPT_RESERVE = 3 * 2 ** 30   # memory that OldScriptService has to find free (measured: at most 2.7 GB on the processor)
 HW_RESERVE = 2 * 2 ** 30         # memory that HandwritingService has to find free in addition. It takes a little more (GLM-OCR 2.0 to 2.5 GB,
                                  # the layout model with PaddlePaddle 0.7 GB), PaddleOCR usually less than PADDLE_RESERVE in return
 
@@ -1425,6 +1427,12 @@ def _hw_script():
     return next((c for c in (HERE / "hw_reader.py", HERE / "source" / "hw_reader.py") if c.is_file()), None)
 
 
+def old_script_folder():
+    """Folder with the model for old German handwriting (Kurrent, Sütterlin; OldScriptService), or None: "kurrent" next to the program or PDF_OCR_KURRENT"""
+    folder = Path(os.environ.get("PDF_OCR_KURRENT") or HERE / "kurrent")
+    return folder if (folder / "llama-server.exe").is_file() and len(list(folder.glob("*.gguf"))) >= 2 and available() else None
+
+
 def vl_available():
     """Can PaddleOCR-VL read along (environment and reader service there)? Whether the graphics card can carry it only shows at the start."""
     return vl_python() is not None and _vl_script() is not None
@@ -1871,15 +1879,26 @@ class VLService(PaddleService):
         msg = self._request("layout", rgb, on_begin, on_launch)
         return None if msg is None else ((self.generation, msg["id"]), msg["blocks"])
 
-    def read_blocks(self, number, boxes, on_begin=None, more=False, table=False):
+    def read_blocks(self, number, boxes, on_begin=None, more=False, table=False, sure=False):
         """Second step: read only the blocks with these boxes (as returned by layout) -> [[kind, box, text], …] or None.
         Also call it without boxes; the service then just forgets the page. more: it keeps the page, further blocks of it
-        will follow. table: the blocks are tables. If the process has been restarted in the meantime (after an error on another page), it
+        will follow. table: the blocks are tables. sure: a fourth value says how sure the model is of the text, 0 to 1 (not with PaddleOCR-VL).
+        If the process has been restarted in the meantime (after an error on another page), it
         does not know the layout any more: None, without counting as an error of its own."""
         generation, nr = number
-        message = dict(read=nr, boxes=boxes, more=more, **({"table": True} if table else {}))
+        message = dict(read=nr, boxes=boxes, more=more, **({"table": True} if table else {}), **({"sure": True} if sure else {}))
         return (self._request("read", None, on_begin if boxes else None, None, message, generation)
                 or {}).get("blocks")
+
+    def knows(self, number):
+        """Does the service still remember this page (number from layout)? Not after a restart"""
+        return number[0] == getattr(self, "generation", 0) and self.proc is not None and self.proc.poll() is None
+
+    def certain(self, number, box):
+        """How sure is the model of the first words of this block (after layout, which stays remembered)? -> (0 to 1, number of tokens, the words) or None"""
+        generation, nr = number
+        msg = self._request("certain", None, None, None, dict(certain=nr, box=box), generation)
+        return None if msg is None else (msg["certain"], msg["tokens"], msg["text"])
 
     def _request(self, kind, rgb, on_begin, on_launch, message=None, generation=None):
         """A request to the service -> answer or None (errors count as before: after MAX_FAILURES continue without VL).
@@ -1978,6 +1997,157 @@ class FormulaServiceGLM(HandwritingService):
         """The layout model finds the formulas on the graphics card, in the environment of Qwen"""
         command, env = super()._command()
         return ([str(vl_python()), *command[1:], "--layout-gpu"] if vl_available() else command), env
+
+
+class OldScriptService:
+    """Kurrent Transcriber (1 billion parameters, in llama.cpp) reads whole pages in Kurrent, Sütterlin and other old German hands, on the graphics unit
+    if the trial during setup has worked there (geraet.json), otherwise on the processor. It starts with the first page that needs it."""
+    PIXELS = 1540                                       # longest side of the image, as in its training
+    ANSWER = dict(repeat_penalty=1.1, repeat_last_n=20)      # as its makers use it with llama.cpp
+    LONGEST, SAMPLE = 4096, 64                          # tokens of a whole page (the user's guide of the model) and of a sample
+    ERRORS = OSError, RuntimeError, ValueError, StopIteration, AttributeError, TypeError
+    loading = False
+
+    def __init__(self, log=print):
+        self.log, self.lock, self.failures, self.transcriber, self.graphics = log, threading.Lock(), 0, None, None
+        self.where = "gpu" if self.device() else "cpu"
+
+    @staticmethod
+    def device():
+        try:
+            return json.loads((old_script_folder() / "geraet.json").read_text(encoding="utf-8"))["geraet"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return ""
+
+    @staticmethod
+    def start(folder, device, fallback=True):
+        """llama-server with the model from folder on this device ("" for the processor)"""
+        from transcriber import VULKAN, Transcriber
+        processor = dict(options=["-t", str(_paddle_threads()), "-fa", "on", "-ngl", "0", "--device", "none", "--no-mmproj-offload"], environment={}, time_limit=1800)
+        graphics = dict(options=["-t", "2", "-fa", "on", "-ngl", "99", "--device", device],
+                        environment=VULKAN, time_limit=300, fallback=processor if fallback else None)
+        vision_part = next(folder.glob("mmproj*.gguf"))
+        model = next(p for p in sorted(folder.glob("*.gguf")) if p != vision_part)
+        return Transcriber(str(folder / "llama-server.exe"), str(model), str(vision_part), task=None, context=8192, image_max=4096, tile=784, **(graphics if device else processor))
+
+    @classmethod
+    def trial(cls, folder, cancelled=lambda: False):
+        """During setup: read a sample on the processor and on every graphics unit. The first one that reads the same and is clearly faster reads from now on
+        (geraet.json). Raises RuntimeError if not even the processor can do it."""
+        from transcriber import vulkan_devices
+        image = np.full((420, 1100, 3), 255, np.uint8)
+        for n, z in enumerate(("Probe 123", "Der Mieter zahlt die Miete", "im Voraus.")):
+            cv2.putText(image, z, (30, 100 + 130 * n), cv2.FONT_HERSHEY_SCRIPT_COMPLEX, 2.6, (90, 20, 20), 4, cv2.LINE_AA)
+
+        def letters(text):
+            return [c for c in text.lower() if c.isalnum()]
+
+        def sample(device):
+            t = cls.start(folder, device, fallback=False)
+            try:
+                t.wait_ready()
+                if device:
+                    t.certain(image[:160], **cls.ANSWER)              # warm up (Vulkan first compiles its calculation steps)
+                began = time.perf_counter()
+                text = t.certain(image, 200, **cls.ANSWER)[0]
+                return text, time.perf_counter() - began
+            finally:
+                t.close()
+        text, seconds = sample("")
+        if "123" not in text:
+            raise RuntimeError(f"unexpected text: {text[:80]!r}")
+        device = ""
+        for d in vulkan_devices(folder):
+            if cancelled():
+                break
+            try:
+                there, seconds_there = sample(d)
+            except (OSError, RuntimeError):                     # this graphics unit cannot do it
+                continue
+            if letters(there) == letters(text) and seconds_there < 0.7 * seconds:
+                device = d
+                break
+        (folder / "geraet.json").write_text(json.dumps({"geraet": device}), encoding="utf-8")
+        return device
+
+    def read(self, rgb, most=None, on_begin=None, on_launch=None, lacking=None):
+        """Page image (RGB) -> (text, how sure the model is, 0 to 1, finished?) or None (not available, error). most: tokens at most; without it only a sample
+        of the first words. If the same image is read right after its sample, the model does not have to look at it again. lacking(): None, or (free, needed)
+        in bytes if the memory is not enough to start the model"""
+        if on_launch and self.loading:
+            on_launch()                                   # (it is still loading in the background: _launch)
+        with self.lock:
+            if not self._launch(on_launch, lacking):
+                return None
+            try:
+                f = self.PIXELS / max(rgb.shape[:2])
+                image = cv2.cvtColor(cv2.resize(rgb, None, fx=f, fy=f, interpolation=cv2.INTER_AREA if f < 1 else cv2.INTER_CUBIC), cv2.COLOR_RGB2BGR)
+                with self.graphics or contextlib.nullcontext():
+                    if on_begin:
+                        on_begin()
+                    text, sure, _, finished = self.transcriber.certain(image, min(most or self.SAMPLE, self.LONGEST), cache_prompt=True, **self.ANSWER)
+                return text, sure, finished
+            except self.ERRORS as e:
+                self._failed(e)
+                return None
+
+    def _launch(self, on_launch=None, lacking=None):
+        """Load the model if it is not there yet (with self.lock) -> can it read?"""
+        if self.failures >= MAX_FAILURES:
+            return False
+        if self.transcriber is not None:
+            return True
+        short = lacking() if lacking else None
+        if short:
+            self.failures = MAX_FAILURES
+            self.log("  " + T("Note: Not enough free memory for old German handwriting (free: {free} GB, needed: about {gb} GB). Reading without it; "
+                              "closing other programs helps.", free=decimal(short[0] / 2 ** 30), gb=decimal(short[1] / 2 ** 30)) + "\n")
+            return False
+        if on_launch:
+            on_launch()
+        self.loading = True
+        try:
+            self.transcriber = transcriber = self.start(old_script_folder(), self.device())
+            transcriber.wait_ready()
+            if self.failures >= MAX_FAILURES:           # closed or cancelled in the meantime: do not leave its process behind
+                self._stop()
+                return False
+            return True
+        except self.ERRORS as e:
+            self._failed(e)
+            return False
+        finally:
+            self.loading = False
+
+    def _failed(self, error):
+        if self.failures < MAX_FAILURES:                # (otherwise ended by close/cancel)
+            self.failures = MAX_FAILURES
+            self.log("  " + T("Note: The model for old German handwriting failed ({error}), it is read without it.", error=error) + "\n")
+        self._stop()
+
+    def _stop(self):
+        transcriber, self.transcriber = self.transcriber, None
+        if transcriber is not None:
+            transcriber.close()
+
+    def used_memory(self):
+        t = self.transcriber
+        return _working_set(t.proc.pid) if t is not None and t.proc is not None else 0
+
+    def start_ahead(self, lacking=None):
+        """Load the model in the background: a page is going to need it in a moment"""
+        def launch():
+            with self.lock:
+                self._launch(lacking=lacking)
+        if self.transcriber is None and not self.loading and self.failures < MAX_FAILURES:
+            threading.Thread(target=launch, daemon=True).start()
+
+    def cancel(self):
+        self.failures = MAX_FAILURES
+        self._stop()
+
+    def close(self):
+        self.cancel()
 
 
 def hw_device():
@@ -2101,6 +2271,7 @@ class Readers:
         self.read_vl = {}                         # checksum of the image -> blocks of PaddleOCR-VL
         self.formula_gpu = None                       # formula recognition on the graphics card (formulas_on_gpu)
         self.line_gpu = None                       # PaddleOCR (lines) on the graphics card (lines_on_gpu)
+        self.script_service = None                    # Kurrent and Sütterlin (only from the first page on that needs it)
         self.graphics = threading.Lock() if GPU_TAKE_TURNS else None   # (only one of them calculates at a time)
         self.started = self.ended = False
         self.pages = 0                              # pages with images on (set by the engine as soon as it knows them)
@@ -2146,6 +2317,9 @@ class Readers:
             if self.line_gpu is not None and self.line_gpu.failures:
                 alte.append(self.line_gpu)
                 self.line_gpu = None
+            if self.script_service is not None and self.script_service.failures:
+                alte.append(self.script_service)
+                self.script_service = None
         for d in alte:
             d.close()
 
@@ -2297,11 +2471,43 @@ class Readers:
         d = self._vl_service()
         return d.layout(rgb, on_begin=on_begin, on_launch=on_launch) if d is not None else None
 
-    def vl_read(self, number, boxes, on_begin=None, more=False, table=False):
+    def vl_read(self, number, boxes, on_begin=None, more=False, table=False, sure=False):
         """Like VLService.read_blocks (second step, with the same service)."""
         with self.lock:
             d = self.vl_service
-        return d.read_blocks(number, boxes, on_begin=on_begin, more=more, table=table) if d is not None else None
+        return d.read_blocks(number, boxes, on_begin=on_begin, more=more, table=table, sure=sure) if d is not None else None
+
+    def vl_knows(self, number):
+        """Like VLService.knows."""
+        with self.lock:
+            d = self.vl_service
+        return d is not None and d.knows(number)
+
+    def vl_certain(self, number, box):
+        """Like VLService.certain (with the same service as the layout)."""
+        with self.lock:
+            d = self.vl_service
+        return d.certain(number, box) if d is not None else None
+
+    def old_script(self, rgb, most=None, on_begin=None, on_launch=None, lacking=None):
+        """Like OldScriptService.read; the service starts with the first request."""
+        d = self._script_service()
+        return d.read(rgb, most, on_begin=on_begin and (lambda: on_begin(d.where)), on_launch=on_launch, lacking=lacking) if d is not None else None
+
+    def old_script_ahead(self, lacking=None):
+        """Like OldScriptService.start_ahead."""
+        d = self._script_service()
+        if d is not None:
+            d.start_ahead(lacking)
+
+    def _script_service(self):
+        with self.lock:
+            if self.ended:
+                return None
+            if self.script_service is None:
+                self.script_service = OldScriptService(self._report)
+                self.script_service.graphics = self.graphics
+            return self.script_service
 
     def vl_start_ahead(self):
         """Start PaddleOCR-VL in the background right now (loads its model) while the program reads the first pages;
@@ -2320,7 +2526,7 @@ class Readers:
             return self.vl_service
 
     def _all(self):
-        return list(self.services) + [d for d in (self.vl_service, self.formula_gpu, self.line_gpu) if d is not None]
+        return list(self.services) + [d for d in (self.vl_service, self.formula_gpu, self.line_gpu, self.script_service) if d is not None]
 
     def cancel(self):
         with self.lock:

@@ -10,7 +10,7 @@ If a module is missing (PaddleOCR, formulas, handwriting), the setting that need
 The texts here are in English and go through T() (language.py, German in texts_de.py).
 """
 
-__version__ = "2.10.0"      # MAJOR.MINOR.PATCH; build_portable.py puts it into the manuals
+__version__ = "2.11.0"      # MAJOR.MINOR.PATCH; build_portable.py puts it into the manuals
 
 import atexit
 import contextlib
@@ -53,6 +53,7 @@ LEVELS = ("fast", "normal", "best")              # accuracy; "best" also reads w
 DEFAULTS = {"suffix": "_OCR", "accuracy": "best", "auto_rotate": True, "open_folder": True,
             "fraktur": "auto", "formulas": True,                  # recognize formulas (only with "best", PP-FormulaNet)
             "vl": True,                                      # handwriting with a model of its own (Qwen or GLM-OCR)
+            "script": True,                                  # old German handwriting (Kurrent Transcriber)
             "auto_save": True,                               # save the result right next to the original
             "last_open_dir": "", "last_export_dir": "",
             "geometry": "", "scale": 0.0, "maximized": False,  # window: position in pixels, scaling of the screen at that time
@@ -278,7 +279,8 @@ STATUS_TEXT = {WAITING: "waiting", FAILED: "Error", CANCELLED: "canceled"}
 STATUS_ICON = {WAITING: "wait", RUNNING: "run", DONE: "done", FAILED: "fail", CANCELLED: "cancel"}
 # What is noticeable about a finished result (item["note"])
 ALREADY_SEARCHABLE, NO_TEXT, WARNING = "searchable", "empty", "warning"
-MODULE_NAMES = {"paddleocr": "PaddleOCR", "formulas": "Formula recognition", "vl": "Handwriting recognition", "hw": "GLM-OCR"}        # modules in the status bar and in notices
+MODULE_NAMES = {"paddleocr": "PaddleOCR", "formulas": "Formula recognition", "vl": "Handwriting recognition", "hw": "GLM-OCR",
+                "kurrent": "Old German handwriting"}        # modules in the status bar and in notices
 RING_MS = 350                   # the progress ring follows a newly reported state for this long
 DETAILS_HEIGHT = 200             # height of the opened details (points)
 
@@ -364,6 +366,7 @@ class App(tk.Tk):
             self.var_accuracy.set("normal")
         self.var_formulas = tk.BooleanVar(value=bool(self.settings.get("formulas", True)) and self.formulas_ok)
         self.var_vl = tk.BooleanVar(value=bool(self.settings.get("vl", True)) and self.vl_ok)
+        self.var_script = tk.BooleanVar(value=bool(self.settings.get("script", True)) and self.script_ok)
         # Missing modules: switch (on: is being downloaded), text below it, order, thread of the current one
         self.var_module = {n: tk.BooleanVar(value=False) for n in modules.NAMES}
         self.module_text, self.module_queue, self.module_active, self.module_share = {}, [], None, 0.0
@@ -645,7 +648,9 @@ class App(tk.Tk):
         glm = self.paddle_ok and readers.hw_folder() is not None
         self.writer = "Qwen" if qwen else "GLM-OCR" if glm else ""        # who reads handwriting: on the graphics card or on the processor
         self.vl_ok = bool(self.writer)
-        there, nvidia = {"paddleocr": self.paddle_ok, "formulas": self.formulas_ok, "vl": qwen, "hw": glm}, readers.has_nvidia()
+        self.script_ok = self.paddle_ok and readers.old_script_folder() is not None
+        there = {"paddleocr": self.paddle_ok, "formulas": self.formulas_ok, "vl": qwen, "hw": glm, "kurrent": self.script_ok}
+        nvidia = readers.has_nvidia()
         self.missing = [n for n in modules.NAMES if not there[n] and modules.downloadable(n) and (nvidia or n != "vl")]
         self.nvidia = nvidia                                    # GLM-OCR is then only for formulas: offered under "Modules", not under "Recognition"
         self.outdated = ["hw"] if self.writer == "GLM-OCR" and modules.outdated("hw") else []      # newer model for handwriting; next to Qwen it is not needed
@@ -690,8 +695,8 @@ class App(tk.Tk):
         text = T("installed, uses {amount}", amount=modules.amount(g)) if g else T("installed")
         if name == "formulas" and self.glm_formulas:
             text += " · " + T("not needed, GLM-OCR reads the formulas")
-        if name == "hw":
-            text += " · " + (T("runs on the graphics unit") if readers.hw_device() else T("runs on the processor"))
+        if name in ("hw", "kurrent"):
+            text += " · " + (T("runs on the graphics unit") if (readers.hw_device() if name == "hw" else readers.OldScriptService.device()) else T("runs on the processor"))
         return text, T("Remove")
 
     def module_button(self, name):
@@ -758,7 +763,7 @@ class App(tk.Tk):
         self._check_modules()
         if not self.paddle_ok and self.var_accuracy.get() == "best":
             self.var_accuracy.set("normal")
-        for var, there in ((self.var_formulas, self.formulas_ok), (self.var_vl, self.vl_ok)):
+        for var, there in ((self.var_formulas, self.formulas_ok), (self.var_vl, self.vl_ok), (self.var_script, self.script_ok)):
             if not there:
                 var.set(False)
         ui.crossfade(self, lambda: self._rebuild(ui.IS_DARK))
@@ -850,6 +855,8 @@ class App(tk.Tk):
                         self.var_formulas.set(True)
                     if name == "vl" or name == "hw" and self.writer == "GLM-OCR":      # (for "paddleocr" the choice is already "Best")
                         self.var_vl.set(True)
+                    if name == "kurrent":
+                        self.var_script.set(True)
                 self.store_settings()
                 self.notice.show(T("{module} is downloaded and will be used from now on.", module=T(MODULE_NAMES[name])))
                 ui.crossfade(self, lambda: self._rebuild(ui.IS_DARK))
@@ -1474,7 +1481,7 @@ class App(tk.Tk):
         accuracy = self.var_accuracy.get()
         opts = dict(fast=accuracy == "fast", auto_rotate=bool(self.var_rotate.get()),
                     paddle=accuracy == "best" and self.paddle_ok, fraktur=self.var_fraktur.get(),
-                    formulas=bool(self.var_formulas.get()), vl=bool(self.var_vl.get()))
+                    formulas=bool(self.var_formulas.get()), vl=bool(self.var_vl.get()), script=bool(self.var_script.get()))
         if accuracy == "best" and not self.paddle_ok:
             self.notice.show(T("PaddleOCR is not downloaded yet, so this time accuracy “Normal” is used."), duration=None)
         save = (self.var_suffix.get() or "_OCR") if self.var_auto_save.get() else None
@@ -1659,6 +1666,8 @@ class App(tk.Tk):
             self.settings["formulas"] = bool(self.var_formulas.get())
         if self.vl_ok:
             self.settings["vl"] = bool(self.var_vl.get())
+        if self.script_ok:
+            self.settings["script"] = bool(self.var_script.get())
         if engine.FRAKTUR_LANG:             # likewise without a Fraktur model
             self.settings["fraktur"] = self.var_fraktur.get()
         save_settings(self.settings)
@@ -1712,18 +1721,19 @@ SWITCHES = {"--genauigkeit=schnell": ("accuracy", "fast"), "--accuracy=fast": ("
             "--genauigkeit=maximal": ("accuracy", "best"), "--accuracy=best": ("accuracy", "best"), "--folien": ("accuracy", "best"),
             "--formeln": ("formulas", True), "--formulas": ("formulas", True),
             "--handschrift": ("vl", True), "--handwriting": ("vl", True), "--vl": ("vl", True),
+            "--kurrent": ("script", True), "--old-script": ("script", True),
             "--fraktur=auto": ("fraktur", "auto"), "--fraktur=immer": ("fraktur", "always"), "--fraktur=aus": ("fraktur", "off"),
             "--fraktur=always": ("fraktur", "always"), "--fraktur=off": ("fraktur", "off"),
             "--sprache=de": ("language", "de"), "--sprache=en": ("language", "en"), "--language=de": ("language", "de"), "--language=en": ("language", "en")}
 USAGE = {"de": """Aufruf: PDF-OCR.exe --batch [Schalter] ZIELORDNER datei1.pdf …
-  --genauigkeit=schnell|normal|maximal   --formeln   --handschrift   --fraktur=auto|immer|aus   --sprache=de|en
+  --genauigkeit=schnell|normal|maximal   --formeln   --handschrift   --kurrent   --fraktur=auto|immer|aus   --sprache=de|en
         PDF-OCR.exe --laden paddleocr formulas hw  Module laden (Handschrift mit NVIDIA-Grafikkarte: vl statt hw)""",
           "en": """Usage: PDF-OCR.exe --batch [options] OUTPUT_FOLDER file1.pdf …
-  --accuracy=fast|normal|best   --formulas   --handwriting   --fraktur=auto|always|off   --language=de|en
+  --accuracy=fast|normal|best   --formulas   --handwriting   --old-script   --fraktur=auto|always|off   --language=de|en
        PDF-OCR.exe --download paddleocr formulas hw    download modules (handwriting with an NVIDIA graphics card: vl instead of hw)"""}
 
 
-def batch(output_folder, files, accuracy="normal", fraktur="auto", formulas=False, vl=False):
+def batch(output_folder, files, accuracy="normal", fraktur="auto", formulas=False, vl=False, script=False):
     """Without a window: results and a log into output_folder. -> 0 if all files have been read"""
     output_folder = Path(output_folder)
     output_folder.mkdir(parents=True, exist_ok=True)
@@ -1739,7 +1749,7 @@ def batch(output_folder, files, accuracy="normal", fraktur="auto", formulas=Fals
                 if reason := unreadable(f):
                     raise engine.OcrError(reason)
                 n, w = engine.process_pdf(f, target, log=log.write, fast=accuracy == "fast", paddle=accuracy == "best", fraktur=fraktur,
-                                          formulas=formulas, vl=vl, session=session)
+                                          formulas=formulas, vl=vl, script=script, session=session)
                 log.write("  " + T("✔ {pages}, {words}", pages=Tn(n, "{n} page", "{n} pages"), words=words_text(w)) + "\n")
             except engine.OcrError as e:
                 ok = False

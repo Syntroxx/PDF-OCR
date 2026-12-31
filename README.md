@@ -15,6 +15,7 @@ the text. The pages look the same as before.
 - **Formulas** become readable text such as `√(5² + 2²) = √29`.
 - **Handwriting** on any PC, also in tables (optional): the Qwen vision model on an NVIDIA graphics card, otherwise the smaller
   GLM-OCR, trained further on German handwriting for this program. For formulas, GLM-OCR is the best reader on any PC.
+- **Old German handwriting** on any PC (optional): Kurrent and Sütterlin in letters, diaries and files, read by the Kurrent Transcriber model.
 - User interface in English and German.
 
 ## Install
@@ -43,6 +44,8 @@ scans. Every word counts, including numbers and formulas.
 | The same pages, GLM-OCR without such a card | 84 % |
 | Handwriting in tables, German: 36 pages composed from another open data set, Qwen | 73 % |
 | The same pages, GLM-OCR (trained on other lines by the same writers) | 71 % |
+| Old German handwriting (Kurrent): 32 pages of Zurich government minutes, 1831 to 1887, Kurrent Transcriber (trained on older volumes of this series, among others) | 96 % |
+| Kurrent by unfamiliar hands: 40 pages composed of single lines from the minutes of the Swiss Federal Council, 1848 to 1903 | 88 % |
 
 Numbers for accuracy "Best".
 
@@ -76,7 +79,7 @@ Texts of the user interface are in English in the code; `texts_de.py` contains t
 
 Your PDFs never leave your computer. PDF-OCR goes online only to download the modules you choose and when you check for updates. It then
 contacts GitHub ([privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)), for
-GLM-OCR and Qwen also Hugging Face ([privacy policy](https://huggingface.co/privacy)), and for handwriting on an NVIDIA graphics card also
+GLM-OCR, Qwen and old German handwriting also Hugging Face ([privacy policy](https://huggingface.co/privacy)), and for handwriting on an NVIDIA graphics card also
 PyPI ([privacy notice](https://policies.python.org/pypi.org/Privacy-Notice/)) and paddlepaddle.org.cn.
 
 ## License
