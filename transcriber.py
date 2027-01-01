@@ -2,6 +2,7 @@
 for hw_reader.py; or whole pages: Kurrent Transcriber for readers.OldScriptService. It only listens on 127.0.0.1 with a random key and ends with the
 process that started it."""
 import base64
+import contextlib
 import ctypes
 import json
 import math
@@ -9,9 +10,11 @@ import os
 import secrets
 import socket
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 
@@ -63,25 +66,75 @@ def vulkan_devices(folder):
         return []
 
 
+SLOTS = 1 if os.environ.get("PDF_OCR_ONE_AT_A_TIME") else 4          # blocks that a graphics unit reads at the same time (six are no faster than four)
+
+
+def onnx_engine(device):
+    """Arguments for the models of PaddleOCR to calculate with ONNX Runtime (its folder is already in sys.path). device: "dml" (DirectML: the graphics unit, whether
+    from AMD, Intel or NVIDIA) or "cpu" """
+    import onnxruntime
+    onnxruntime.disable_telemetry_events()              # Microsoft's packages for Windows otherwise report their use to the system, which may pass it on
+    if device == "dml":                                 # (DirectML needs both of these)
+        config = dict(providers=["DmlExecutionProvider", "CPUExecutionProvider"], enable_mem_pattern=False, execution_mode="sequential")
+    else:
+        config = dict(providers=["CPUExecutionProvider"], intra_op_num_threads=int(os.environ.get("OMP_NUM_THREADS") or os.cpu_count() or 4))
+    return dict(engine="onnxruntime", engine_config=config)
+
+
 class Transcriber:
-    """llama-server with a model that reads images. It transcribes one block after the other: several at once would creep into each other's results
-    (with four at a time, 6 of 140 texts differed from the run before); this way it always reads an image the same (140 of 140, measured 2026-12-23).
+    """llama-server with a model that reads images, up to slots blocks at the same time. On a graphics unit four at once take little more time than one: 48
+    blocks with Qwen 52 instead of 106 s, with GLM-OCR 24 instead of 32 s. They creep a little into each other's results: 47 of 48 texts are the same, 1722
+    of 1724 words, for the better as often as for the worse. With one at a time (PDF_OCR_ONE_AT_A_TIME) an image is always read the same.
 
     task: what it should do with the image; context: tokens for image, instruction and answer; image_max: tokens per image; tile: pixels per image
     token; time_limit: seconds per block; options: more switches for llama-server; variables: environment variables for it; fallback:
     dict(options=…, variables=…, time_limit=…) to continue with as soon as something goes wrong (the processor instead of the graphics unit);
-    fell_back is then True."""
+    fell_back is then True. idle: the server ends after so many seconds without work and starts again with the next image, for models that share the graphics
+    memory with Qwen; later: it only starts with the first image."""
     START = 180                                         # s until the server is ready (measured 5 s, longer the first time)
     RESTARTS = 3                                       # so many times per run
+    idle, sleeping, ended, busy, used = None, False, False, 0, 0.0      # sleeping: ended for want of work; busy: images being read; used: when the last one was finished
 
-    def __init__(self, server, model, vision_part, *, task, context, image_max, tile, time_limit, options, fallback=None, environment=None):
+    def __init__(self, server, model, vision_part, *, task, context, image_max, tile, time_limit, options, fallback=None, environment=None, slots=1, idle=None,
+                 later=False):
         self.files, self.task, self.context, self.image_max, self.tile, self.time_limit = (server, model, vision_part), task, context, image_max, tile, time_limit
         self.options, self.environment, self.fallback, self.fell_back = options, environment or {}, fallback, False
         self.proc, self.job, self.restarts = None, None, 0
-        self._start()
+        self.slots, self.blocks, self.repair, self.starts = slots, ThreadPoolExecutor(slots), threading.Lock(), 0
+        self.idle, self.sleeping, self.used = idle, later, time.monotonic()
+        if not later:
+            self._start()
+        if idle:
+            threading.Thread(target=self._rest, daemon=True).start()
+
+    def _rest(self):
+        """End the server when nobody has needed it for a while"""
+        while not self.ended:
+            time.sleep(self.idle / 4)
+            with self.repair:
+                if not self.sleeping and not self.ended and not self.busy and time.monotonic() - self.used >= self.idle:
+                    self._kill()
+                    self.sleeping = True
+
+    @contextlib.contextmanager
+    def _awake(self):
+        """While an image is being read, the server is there"""
+        with self.repair:
+            if self.ended:
+                raise RuntimeError("closed")
+            if self.sleeping:
+                self._start()
+                self.sleeping = False
+                self.wait_ready()
+            self.busy += 1
+        try:
+            yield
+        finally:
+            with self.repair:
+                self.busy, self.used = self.busy - 1, time.monotonic()
 
     def _start(self):
-        self.close()
+        self._kill()
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
@@ -92,7 +145,7 @@ class Transcriber:
         # --offline: never use the network
         self.proc = subprocess.Popen(
             [server, "-m", model, "--mmproj", vision_part, "--host", "127.0.0.1", "--port", str(self.port), "--jinja", "--offline",
-             "--no-ui", "--no-slots", "-np", "1", "-c", str(self.context),
+             "--no-ui", "--no-slots", "-np", str(self.slots), "-c", str(self.context * self.slots),
              "--image-max-tokens", str(self.image_max), "--cache-ram", "0", "--ctx-checkpoints", "0", "--load-mode", "none", *self.options],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             env=environment(self.environment, LLAMA_API_KEY=self.key), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -105,6 +158,8 @@ class Transcriber:
         return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(r, timeout=time_limit)
 
     def wait_ready(self):
+        if self.sleeping:
+            return
         try:
             self._wait()
         except RuntimeError:
@@ -114,7 +169,7 @@ class Transcriber:
 
     def _fall_back(self):
         n, self.fallback, self.fell_back = self.fallback, None, True
-        self.options, self.environment, self.time_limit = n["options"], n["environment"], n["time_limit"]
+        self.options, self.environment, self.time_limit, self.slots = n["options"], n["environment"], n["time_limit"], 1
         self._start()
         self._wait()
 
@@ -151,33 +206,45 @@ class Transcriber:
 
     def _reliably(self, action, otherwise):
         """action(). If the server crashes or does not answer, it is restarted and tries again; otherwise: result if it is alive but cannot do it"""
-        while True:
-            try:
-                return action()
-            except urllib.error.HTTPError:              # the server is alive but cannot read this image
-                if self.fallback is None:
-                    return otherwise
+        with self._awake():
+            while True:
+                starts = self.starts
+                try:
+                    return action()
+                except urllib.error.HTTPError:          # the server is alive but cannot read this image
+                    if self.fallback is None:
+                        return otherwise
+                    self._repair(starts)
+                except (OSError, ValueError, KeyError, IndexError):
+                    self._repair(starts)
+
+    def _repair(self, starts):
+        """Restart the server or continue on the processor. All the blocks that were being read notice that something is wrong; only the first one repairs it"""
+        with self.repair:
+            if starts != self.starts or self.ended:
+                if self.ended:
+                    raise RuntimeError("closed")
+                return
+            if self.fallback is not None:
                 self._fall_back()
-            except (OSError, ValueError, KeyError, IndexError):
-                if self.fallback is not None:
-                    self._fall_back()
-                    continue
+            else:
                 if self.restarts >= self.RESTARTS:
                     raise RuntimeError("llama-server keeps crashing")
                 self.restarts += 1
                 self._start()
                 self.wait_ready()
+            self.starts += 1
 
     def read(self, images, task=None, sure=False):
         """[image of a block (BGR)] -> [text], with sure [(text, how sure the model is of it)]"""
-        return [self._reliably(lambda image=image: self._block(image, task or self.task, sure), ("", 0.0) if sure else "") for image in images]
+        return list(self.blocks.map(lambda image: self._reliably(lambda: self._block(image, task or self.task, sure), ("", 0.0) if sure else ""), images))
 
     PROBABILITIES = dict(logprobs=True, top_logprobs=1)
 
     @staticmethod
     def _sureness(answer):
         """(mean probability of the tokens of an answer from 0 to 1, their number)"""
-        p = [t["logprob"] for t in ((answer.get("logprobs") or {}).get("content") or [])]
+        p = [-20.0 if t.get("logprob") is None else t["logprob"] for t in ((answer.get("logprobs") or {}).get("content") or [])]      # (JSON: null for minus infinity)
         return (math.exp(sum(p) / len(p)) if p else 0.0), len(p)
 
     def certain(self, image, max_tokens=64, **more):
@@ -197,6 +264,10 @@ class Transcriber:
         return [[kind, box, *(t if sure else (t,))] for (kind, box, _), t in zip(clipped, texts)]
 
     def close(self):
+        self.ended = True
+        self._kill()
+
+    def _kill(self):
         if self.proc is not None and self.proc.poll() is None:
             self.proc.kill()
             self.proc.wait(10)

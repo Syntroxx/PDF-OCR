@@ -10,7 +10,7 @@ If a module is missing (PaddleOCR, formulas, handwriting), the setting that need
 The texts here are in English and go through T() (language.py, German in texts_de.py).
 """
 
-__version__ = "2.11.0"      # MAJOR.MINOR.PATCH; build_portable.py puts it into the manuals
+__version__ = "2.12.0"      # MAJOR.MINOR.PATCH; build_portable.py puts it into the manuals
 
 import atexit
 import contextlib
@@ -61,7 +61,7 @@ DEFAULTS = {"suffix": "_OCR", "accuracy": "best", "auto_rotate": True, "open_fol
             "view": {"zoom": "width", "words": True, "text": False},       # document view (preview.py)
             "language": "auto",                               # "auto": like Windows, otherwise "de" or "en"
             "to_download": [],                                 # modules whose download continues at the next start
-            "offered": "",                                   # newer model that has been pointed out once
+            "offered": "",                                   # what is newer for a module and has been pointed out once (names, separated by spaces)
             "dark": None}                                    # None: theme as set in Windows
 
 
@@ -411,8 +411,8 @@ class App(tk.Tk):
             messagebox.showerror(T("Installation incomplete"), "\n".join(problems))
         elif self.settings["to_download"]:           # wanted by the installer or interrupted when the program was closed
             self.after(500, lambda: self.download_modules(self.settings["to_download"]))
-        elif self.outdated and self.settings["offered"] != modules.newest("hw"):
-            self.after(1500, self._offer_model)
+        elif self._to_offer():
+            self.after(1500, self._offer_module)
 
     # ------------------------------------------------------------------ Window
     def _place_window(self):
@@ -653,7 +653,8 @@ class App(tk.Tk):
         nvidia = readers.has_nvidia()
         self.missing = [n for n in modules.NAMES if not there[n] and modules.downloadable(n) and (nvidia or n != "vl")]
         self.nvidia = nvidia                                    # GLM-OCR is then only for formulas: offered under "Modules", not under "Recognition"
-        self.outdated = ["hw"] if self.writer == "GLM-OCR" and modules.outdated("hw") else []      # newer model for handwriting; next to Qwen it is not needed
+        # Something newer for an installed module. Next to Qwen none of it is needed: it reads the handwriting, and the NVIDIA card the lines of PaddleOCR
+        self.outdated = [n for n in ("paddleocr", "hw") if not qwen and there[n] and modules.outdated(n)]
 
     def download_state(self, name):
         """Line below the setting for a missing module: what turning it on does, or how far the download is"""
@@ -689,7 +690,8 @@ class App(tk.Tk):
         if self.module_leaving:
             return T("removing …") if name == self.module_leaving or name in modules.dependents(self.module_leaving) else T("installed"), ""
         if name in self.outdated:
-            text = T("installed, better model available ({amount})", amount=modules.amount(modules.missing_bytes(name)))
+            new = T("installed, faster version available ({amount})") if name == "paddleocr" else T("installed, better model available ({amount})")
+            text = T(new, amount=modules.amount(modules.missing_bytes(name)))
             return f"{self.module_text[name]}\n{text}" if name in self.module_text else text, T("Update now")
         g = self.module_sizes.get(name)
         text = T("installed, uses {amount}", amount=modules.amount(g)) if g else T("installed")
@@ -697,6 +699,8 @@ class App(tk.Tk):
             text += " · " + T("not needed, GLM-OCR reads the formulas")
         if name in ("hw", "kurrent"):
             text += " · " + (T("runs on the graphics unit") if (readers.hw_device() if name == "hw" else readers.OldScriptService.device()) else T("runs on the processor"))
+        if name == "paddleocr" and self.writer != "Qwen" and readers.onnx():
+            text += " · " + (T("runs on the graphics unit") if readers.onnx()[1] == "dml" else T("runs on the processor"))
         return text, T("Remove")
 
     def module_button(self, name):
@@ -707,15 +711,22 @@ class App(tk.Tk):
         else:
             self.remove_module(name)
 
-    def _offer_model(self):
-        """Point out once that there is a better model for handwriting; later it is only in the settings"""
+    def _to_offer(self):
+        """Module with something newer that has not been pointed out yet, or None"""
+        return next((n for n in self.outdated if modules.newest(n) not in self.settings["offered"].split()), None)
+
+    def _offer_module(self):
+        """Point out once that there is something newer for a module; later it is only in the settings"""
         if self.notice.visible:                                 # "PDF-OCR is now version …", for example: after that
-            self.after(1000, self._offer_model)
+            self.after(1000, self._offer_module)
             return
-        self.settings["offered"] = modules.newest("hw")
+        name = self._to_offer()
+        if name is None:
+            return
+        self.settings["offered"] = f"{self.settings['offered']} {modules.newest(name)}".strip()
         self.store_settings()
-        self.notice.show(T("There is a better model for handwriting ({amount}).", amount=modules.amount(modules.missing_bytes("hw"))), duration=None,
-                           actions=[(T("Update now"), lambda: self.download_modules(["hw"]))])
+        text = T("PaddleOCR can now read several times faster ({amount}).") if name == "paddleocr" else T("There is a better model for handwriting ({amount}).")
+        self.notice.show(T(text, amount=modules.amount(modules.missing_bytes(name))), duration=None, actions=[(T("Update now"), lambda: self.download_modules([name]))])
 
     def remove_module(self, name):
         """Delete after asking, together with the modules that need it. For the program it is gone immediately, the space is freed in the background."""

@@ -459,8 +459,10 @@ def main():
     files = [p for p in app.rglob("*") if p.is_file()]
     size = sum(p.stat().st_size for p in files)
     longest = max(len(str(p.relative_to(app))) for p in files)
+    import modules
     values = paddle_facts(app / "paddle") | {
-        "@VERSION@": VERSION, "@PATH@": str(longest), "@PADDLEOCR_MB@": f"{parts['paddleocr']['size'] / 1e6:.0f} MB",
+        "@VERSION@": VERSION, "@PATH@": str(longest),
+        "@PADDLEOCR_MB@": f"{(parts['paddleocr']['size'] + sum(size for _, size, _ in modules.ONNX_FILES)) / 1e6:.0f} MB",
         "@FORMULAS_MB@": f"{parts['formulas']['size'] / 1e6:.0f} MB"}
     for name in ("LIESMICH.txt", "README.txt", "LICENSES.txt"):
         text = (HERE / "docs" / name).read_text(encoding="utf-8")

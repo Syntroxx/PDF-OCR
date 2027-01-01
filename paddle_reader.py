@@ -6,18 +6,19 @@ stays open for all pages of a run, because loading the models takes longer than 
            or {"error": "…"}
   Request  {"formulas": "C:/…/page.png"}   (formula recognition; its models are only loaded by the first such request)
   Answer   {"formulas": [[LaTeX, score of the formula region, [x0, y0, x1, y1]], …]}  (pixels) or {"error": "…"}
-  Request  {"find_lines": "C:/…/page.png"}   (only the first step: find the lines, read nothing)
-  Answer   {"polys": [[[x, y] × 4], …]}  (the quadrilaterals as the detection model returns them, whole pixels) or {"error": "…"}
 Before the first request, the service reports {"ready": true}. Output of the libraries goes to stderr.
 Called with "native": without oneDNN (much slower, only as a fallback, see readers.PaddleService).
+Called with "--onnx FOLDER DEVICE": the same models in the format of ONNX Runtime (modules.py), DEVICE "dml": on the graphics unit through DirectML, whether
+from AMD, Intel or NVIDIA (1.0 instead of 8.3 s per page on an RTX 4060 Ti), "cpu": on the processor (5.6 s). 895 of 901 lines are the same as with PaddlePaddle.
 Called with "gpu" (in the environment paddle_gpu, see readers.FormulaServiceGPU): only formulas, on the graphics card,
 with the same models and steps; the service then loads them right at the start and reads no lines.
-Called with "gpu-lines" (likewise, see readers.LineServiceGPU): reads on the graphics card the lines that the service on the processor
-has found: request {"image": "C:/…/page.png", "polys": <answer to find_lines>}, answer as above; the same models, calculated without
-TF32 and therefore like the processor."""
+Called with "gpu-lines" (likewise, see readers.LineServiceGPU): finds and reads the lines on the graphics card, requests and answers as above; the same
+models, calculated without TF32 and therefore almost like the processor."""
 import json
 import os
 import sys
+
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))     # for transcriber.py (-I leaves out the folder of the script)
 
 proto = os.fdopen(os.dup(1), "w", encoding="utf-8")    # own channel for answers
 os.dup2(2, 1)                                           # everything else (progress, warnings) -> stderr
@@ -38,12 +39,12 @@ GPU_LINES = "gpu-lines" in sys.argv[1:]
 # the models that lang="de" chooses on the processor (these are bundled in paddle\modelle)
 LINE_MODELS = dict(text_detection_model_name="PP-OCRv6_medium_det", text_recognition_model_name="PP-OCRv6_medium_rec")
 if GPU_LINES:
-    # Without TF32 (tensor cores with a shortened mantissa) the graphics card calculates like the processor: on 39 page images
-    # 30052/30052 words were the same and scores within 0.0005 (with TF32: 12 words and 36 lines differed). Finding the lines still
-    # placed 2 of 4116 lines differently by 1 px, and that changed the reading for the worse in two places (round 2026-12-16), so
-    # the processor keeps finding them and here they are only read. Has to be set before CUDA.
+    # Without TF32 (tensor cores with a shortened mantissa) the graphics card calculates like the processor: the text of given lines was the same on 39 page
+    # images (with TF32: 12 words and 36 lines differed). Single lines are found with an edge 1 px off, which changes the text of about one line in 300, for the
+    # better as often as for the worse; finding them takes 0.2 s here and 3 to 10 s on the processor. Has to be set before CUDA.
     os.environ["NVIDIA_TF32_OVERRIDE"] = "0"
 DEVICE = dict(device="gpu:0") if GPU or GPU_LINES else {}
+ONNX = sys.argv[sys.argv.index("--onnx") + 1:][:2] if "--onnx" in sys.argv[1:] else None
 formula_models = None
 
 
@@ -58,9 +59,13 @@ try:
     # oneDNN and fails on Windows with Paddle 3.3 ("ConvertPirAttribute2RuntimeAttribute"); the expensive convolutions get
     # there through the other passes anyway. mkldnn_cache_capacity=1: the cache would hold calculation buffers for every page
     # format (peak 6.0 instead of 3.7 GB) and saves no time here.
-    import paddle.inference as paddle_inference
-
-    if "native" not in sys.argv[1:] and not GPU and not GPU_LINES:
+    if ONNX:
+        sys.path.insert(0, ONNX[0])                    # onnxruntime lies next to its models
+        from transcriber import onnx_engine
+        LINE_MODELS.update(text_detection_model_dir=os.path.join(ONNX[0], LINE_MODELS["text_detection_model_name"]),
+                           text_recognition_model_dir=os.path.join(ONNX[0], LINE_MODELS["text_recognition_model_name"]), **onnx_engine(ONNX[1]))
+    elif "native" not in sys.argv[1:] and not GPU and not GPU_LINES:
+        import paddle.inference as paddle_inference
         create_predictor = paddle_inference.create_predictor
 
         def without_placement(config):
@@ -75,7 +80,7 @@ try:
         import paddle
         if not paddle.device.is_compiled_with_cuda() or paddle.device.cuda.device_count() < 1:
             raise RuntimeError("no usable NVIDIA graphics card")
-    if GPU_LINES:
+    if GPU_LINES or ONNX:
         ocr = PaddleOCR(lang="de", use_doc_orientation_classify=False, use_doc_unwarping=False,
                         use_textline_orientation=False, text_det_box_thresh=DET_BOX_THRESH, **LINE_MODELS, **DEVICE)
     else:
@@ -117,48 +122,11 @@ def formulas(path):
     return out
 
 
-def _inner():
-    return ocr.paddlex_pipeline._pipeline            # the OCR pipeline of PaddleX (one device)
-
-
-def find_lines(path):
-    """Only the first step of PaddleOCR, finding the lines, exactly as in ocr.predict (the same way of loading the image, the same
-    settings); nothing is read. -> the quadrilaterals of the detection model (before sorting) as lists."""
-    inner = _inner()
-    det, rec = inner.text_det_model, inner.text_rec_model
-    found = []
-
-    def find(*a, **k):
-        r = list(det(*a, **k))
-        found.append(r[0]["dt_polys"])
-        return r
-
-    def read_nothing(images, **k):                    # score below every threshold: no line is taken over
-        for _ in images:
-            yield {"rec_text": "", "rec_score": -1.0, "vis_font": None}
-    inner.text_det_model, inner.text_rec_model = find, read_nothing
-    try:
-        ocr.predict(path, return_word_box=False)
-    finally:
-        inner.text_det_model, inner.text_rec_model = det, rec
-    return found[0].tolist()
-
-
-def read_lines(path, polys):
-    """Read the lines that the processor has found (find_lines): ocr.predict, except that the detection returns the given
-    quadrilaterals; sorting, cutting out, reading and word boxes work as usual."""
-    import numpy as np
-    inner = _inner()
-    det = inner.text_det_model
-    given = np.array(polys, dtype=np.int16)           # this is how the model returns them (even if empty: shape (0,))
-
-    def return_given(images, **k):
-        return [{"dt_polys": given} for _ in images]
-    inner.text_det_model = return_given
-    try:
-        return ocr.predict(path, return_word_box=True)[0]
-    finally:
-        inner.text_det_model = det
+def release():
+    """Give the graphics memory that PaddlePaddle keeps for the next page back: the other models need it more, and taking it again costs no time"""
+    if GPU or GPU_LINES:
+        import paddle
+        paddle.device.cuda.empty_cache()
 
 
 for line in sys.stdin:
@@ -168,18 +136,15 @@ for line in sys.stdin:
         req = json.loads(line)
         if "formulas" in req:
             send({"formulas": formulas(req["formulas"])})
+            release()
             continue
-        if "find_lines" in req:
-            send({"polys": find_lines(req["find_lines"])})
-            continue
-        if GPU_LINES and "polys" not in req:
-            raise ValueError("this service needs detected lines (polys)")
         # return_word_box: word boxes from the character positions of the recognition model
-        res = read_lines(req["image"], req["polys"]) if "polys" in req else ocr.predict(req["image"], return_word_box=True)[0]
+        res = ocr.predict(req["image"], return_word_box=True)[0]
         send({"lines": [(t, float(s), [float(v) for v in b],
                           [(w, [float(v) for v in wb]) for w, wb in zip(ws, wbs) if w.strip()],
                           [[float(x), float(y)] for x, y in poly])
                          for t, s, b, ws, wbs, poly in zip(res["rec_texts"], res["rec_scores"], res["rec_boxes"],
                                                            res["text_word"], res["text_word_boxes"], res["rec_polys"])]})
+        release()
     except Exception as e:                              # noqa: BLE001
         send({"error": str(e)})

@@ -45,8 +45,8 @@ Name: "de"; MessagesFile: "compiler:Languages\German.isl"
 [CustomMessages]
 en.Program=PDF-OCR with text recognition by Tesseract
 de.Program=PDF-OCR mit der Texterkennung Tesseract
-en.Paddle=Best accuracy: PaddleOCR for scans, tables and images (downloads {#PaddleocrMB} MB)
-de.Paddle=Maximale Genauigkeit: PaddleOCR für Scans, Tabellen und Bilder (lädt {#PaddleocrMB} MB)
+en.Paddle=Best accuracy: PaddleOCR for scans, tables and images (downloads {#PaddleocrMB} MB, the program another 290 MB after setup)
+de.Paddle=Maximale Genauigkeit: PaddleOCR für Scans, Tabellen und Bilder (lädt {#PaddleocrMB} MB, das Programm danach noch 290 MB)
 en.Formulas=Recognize formulas (downloads {#FormulasMB} MB)
 de.Formulas=Formeln erkennen (lädt {#FormulasMB} MB)
 en.Handwriting=Handwriting on the NVIDIA graphics card (10 GB, downloaded by the program after setup)
@@ -227,13 +227,25 @@ begin
     RenameFile(Folder + 'eigene_woerter.txt', Folder + 'own_words.txt');
 end;
 
-{ Handed over to the program: the language if it is not the one of Windows, and the models for handwriting it still has to download }
+var
+  NewPaddle: Boolean;                                                    { PaddleOCR was not there before }
+
+procedure Add(var List: String; Name: String);
+begin
+  if List <> '' then
+    List := List + ', ';
+  List := List + '"' + Name + '"';
+end;
+
+{ Handed over to the program: the language if it is not the one of Windows, and what it still has to download }
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Language, Windows, ToDownload: String;
 begin
-  if CurStep = ssInstall then
+  if CurStep = ssInstall then begin
     KeepOwnWords;
+    NewPaddle := Missing('paddle\python.exe');
+  end;
   if CurStep <> ssPostInstall then
     Exit;
   Windows := 'en';
@@ -241,15 +253,15 @@ begin
     Windows := 'de';
   if Missing('settings.json') and Missing('einstellungen.json') and (ActiveLanguage <> Windows) then      { (the second up to version 2.6) }
     Language := '"language": "' + ActiveLanguage + '"';
+  { PaddleOCR for the graphics unit; in an update the program only points it out. Next to Qwen it is not needed }
+  if WizardIsComponentSelected('folien') and NewPaddle and not WizardIsComponentSelected('folien\handschrift') then
+    Add(ToDownload, 'paddleocr');
   if WizardIsComponentSelected('folien\handschrift') and Missing('paddle_gpu\qwen') then
-    ToDownload := '"vl"';
+    Add(ToDownload, 'vl');
   if WizardIsComponentSelected('folien\handschriftcpu') and Missing('handschrift') then
-    ToDownload := '"hw"';
-  if WizardIsComponentSelected('folien\kurrent') and Missing('kurrent') then begin
-    if ToDownload <> '' then
-      ToDownload := ToDownload + ', ';
-    ToDownload := ToDownload + '"kurrent"';
-  end;
+    Add(ToDownload, 'hw');
+  if WizardIsComponentSelected('folien\kurrent') and Missing('kurrent') then
+    Add(ToDownload, 'kurrent');
   if ToDownload <> '' then
     ToDownload := '"to_download": [' + ToDownload + ']';
   if (Language <> '') and (ToDownload <> '') then

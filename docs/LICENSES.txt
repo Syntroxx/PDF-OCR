@@ -23,6 +23,10 @@ In the folder "paddle" (accuracy "Best" and formulas)
     PaddlePaddle package; every package has its license in paddle\Lib\site-packages\<package>-<version>.dist-info
   Microsoft Visual C++ runtime: @RUNTIME@
 
+Downloaded together with PaddleOCR, for calculating on graphics units (folder paddle\onnx)
+  ONNX Runtime 1.24.4 by Microsoft (MIT), with DirectML by Microsoft; licenses in paddle\onnx\onnxruntime (LICENSE, ThirdPartyNotices.txt)
+  Models PP-OCRv6_medium_det, PP-OCRv6_medium_rec and PP-DocLayout_plus-L by PaddlePaddle in the ONNX format (Apache-2.0, https://huggingface.co/PaddlePaddle)
+
 Downloaded only if you switch on handwriting
   PaddlePaddle for CUDA, PaddleOCR, PaddleX and the model PP-DocLayoutV4 (Apache-2.0)
   Qwen3.5-9B (Apache-2.0), GGUF files by Unsloth

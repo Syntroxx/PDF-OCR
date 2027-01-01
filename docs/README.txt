@@ -26,15 +26,16 @@ Settings
   Accuracy      Fast: for clean, digitally created PDFs.
                 Normal: reads thoroughly with Tesseract.
                 Best: also reads scans and images with PaddleOCR and picks the better reading for every word. Much more
-                accurate on tables, charts and difficult originals, about half the speed.
+                accurate on tables, charts and difficult originals, but slower. PaddleOCR calculates on the graphics unit if
+                there is one that can do it (NVIDIA, AMD, Intel), otherwise on the processor.
   Formulas      writes formulas as readable text, e.g. √(5² + 2²) = √29. About 8 seconds per formula; with GLM-OCR (see Modules)
                 a few seconds.
   Handwriting   with "Best", pages that look like handwriting are also read by a model of their own: Qwen on an NVIDIA graphics card
                 with 10 GB or more, otherwise GLM-OCR on the built-in graphics unit or the processor (not quite as accurate),
                 also in tables.
                 The log under "Details" says which pages.
-  Old German    reads Kurrent and Sütterlin with a model of its own, Kurrent Transcriber, on any computer. The program notices such pages by itself;
-  handwriting   the log names them. It also makes mistakes: check important passages.
+  Old German    reads Kurrent and Sütterlin with a model of its own, Kurrent Transcriber, on any computer. The program notices such pages by itself, and
+  handwriting   passages of three lines or more between print (forms, work sheets); the log names them. It also makes mistakes: check important passages.
   Blackletter   reads old prints in Fraktur type. The program detects them by itself.
 
 
@@ -44,7 +45,7 @@ Modules
   during setup, or download them later in the settings under "Modules". That page also shows how much space they use and lets you
   remove them again. An interrupted download continues the next time you start the program. The portable ZIP already contains
   PaddleOCR and formulas. GLM-OCR also reads formulas, faster and more accurately, even next to Qwen; with it, you do not need the module
-  for them. If a new version of PDF-OCR brings a better model for handwriting, "Update now" downloads just that; the old one works until then.
+  for them. If a new version of PDF-OCR brings something better for a module, "Update now" downloads just that; the old one works until then.
 
 
 Updates

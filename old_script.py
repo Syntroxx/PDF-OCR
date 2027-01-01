@@ -13,6 +13,10 @@ UNREADABLE = 0.8          # PaddleOCR is less sure than that of a page: it canno
                           # with the share of unknown words as a second sign: a page that is missed is lost, a page asked for in vain costs three seconds)
 UNREADABLE_SURELY = 0.7   # ... and below that it is almost always old script (25 of 28 pages). In between it is mostly modern handwriting that is hard to read
 LINES_MIN = 4             # so many wide lines at least; a signature or a note is no page
+PASSAGE_MIN = 3           # so many lines one below the other are a passage in old script on a printed page
+PASSAGE_GAP = 2.5         # ... if the gap between them is less than so many times their height (one that PaddleOCR is sure of by chance may stand in between)
+FILLED = 0.7, 0.6         # share of a block that the boxes of its lines cover, and of its width that they take up: handwriting 0.88 to 1.07 and 0.87 to 0.94, drawings and
+                          # photos with text in them at most 0.60 and 0.36
 READABLE = 0.9            # a line that PaddleOCR is this sure of is print or clear writing: it stays if the model reads (almost) the same there
 SAME = 0.75               # ... that is, at least this similar
 
@@ -91,6 +95,97 @@ def doubtful(lines):
     return unreadable(lines) and certainty(lines)[0] >= UNREADABLE_SURELY
 
 
+def passages(lines, width, height, least=PASSAGE_MIN, known=()):
+    """Groups of neighbouring lines that PaddleOCR finds but cannot read, on a page (width x height) that it can read otherwise: passages in old script among
+    print. least: so many lines at least, one below the other; known: boxes that have already been read.
+    -> [((x0, y0, x1, y1) of the passage, its lines as in lines), …]"""
+    boxes = [(min(x for x, _ in line[2]), min(y for _, y in line[2]), max(x for x, _ in line[2]), max(y for _, y in line[2]), line) for line in lines]
+    longest = max((b[2] - b[0] for b in boxes), default=0) if least > 1 else 0
+    bad = [b for b in boxes if b[4][1] < UNREADABLE and not any(_in_box(b, k) for k in known)]
+    wide = sorted((b for b in bad if b[2] - b[0] > max(0.25 * longest, (3 if least > 1 else 2) * (b[3] - b[1]))), key=lambda b: b[1])
+    groups = neighbours(wide)
+    found = []
+    groups, short = [g for g in groups if len(g) >= least], [b for b in bad if b not in wide]
+    for g in groups:
+        high = _high(g)
+        while True:                                              # short lines above, below and beside them
+            x0, y0, x1, y1 = _around(g)
+            more = [b for b in short if _in_box(b, (x0 - high, y0 - high, x1 + high, y1 + high)) or b[2] - b[0] > 1.2 * (b[3] - b[1]) and _together((x0, y0, x1, y1), b, high)]
+            if not more:
+                break
+            short = [b for b in short if b not in more]
+            g += more
+        # a little more than that, but not the readable lines above and below
+        beside = [b for b in boxes if b[4][1] >= UNREADABLE and min(b[2], x1) > max(b[0], x0)]
+        above = max((b[3] for b in beside if (b[1] + b[3]) / 2 < y0), default=0)
+        below = min((b[1] for b in beside if (b[1] + b[3]) / 2 > y1), default=height)
+        found.append([max(0, x0 - high / 2), max(0, min(y0, above + 1), y0 - high / 2), min(width, x1 + high / 2), min(height, max(y1, below - 1), y1 + high / 2)])
+    for i, a in enumerate(found):                                # two columns: lines of the one that stick out into the other must not be read twice
+        for j, b in enumerate(found[i + 1:], i + 1):
+            across, down = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+            if across > 0 and down > 0:
+                k = 0 if across < down else 1
+                first, second = (a, b) if a[k] + a[k + 2] < b[k] + b[k + 2] else (b, a)
+                start, end = max(a[k], b[k]), min(a[k + 2], b[k + 2])
+                both = groups[i] + groups[j]
+                cuts = [(start + end) / 2] + [v for q in both for v in (q[k], q[k + 2]) if start <= v <= end]
+                first[k + 2] = second[k] = min(cuts, key=lambda v: sum(max(0, min(v - q[k], q[k + 2] - v)) for q in both))      # through as little as possible
+    found = [tuple(int(v) for v in box) for box in found if box[2] - box[0] >= 1 and box[3] - box[1] >= 1]
+    return [(box, [b[4] for b in boxes if _in_box(b, box)]) for box in found]
+
+
+def neighbours(boxes, between=()):
+    """Boxes [(x0, y0, x1, y1, …)] in groups that lie below or beside each other. between: other boxes, whose middle must not get into a group"""
+    def together(a, b, high=None):
+        x0, y0, x1, y1 = _around([a, b])
+        return _together(a, b, high) and not any(_in_box(c, (x0, y0, x1, y1)) for c in between)
+    groups = []
+    for b in sorted(boxes, key=lambda b: b[1]):
+        near = [g for g in groups if any(together(c, b) for c in g)]
+        groups = [g for g in groups if g not in near] + [[c for g in near for c in g] + [b]]
+    while pair := next(((g, k) for i, g in enumerate(groups) for k in groups[i + 1:] if together(_around(g), _around(k), _high(g + k))), None):
+        groups = [g for g in groups if g is not pair[0] and g is not pair[1]] + [pair[0] + pair[1]]
+    return groups
+
+
+def overlooked(lines, blocks):
+    """Text that PaddleOCR has found (lines as from lines_on_page) outside all blocks of the layout [(x0, y0, x1, y1)], two lines or more: the layout model overlooks
+    faint handwriting -> [(x0, y0, x1, y1)]"""
+    free = [b for b in ((min(x for x, _ in q), min(y for _, y in q), max(x for x, _ in q), max(y for _, y in q)) for _, _, q in lines) if not any(_in_box(b, k) for k in blocks)]
+    out = []
+    for g in neighbours(free, blocks):
+        if len(g) >= 2:
+            (x0, y0, x1, y1), rim = _around(g), 0.3 * _high(g)
+            out.append((x0 - rim, y0 - rim, x1 + rim, y1 + rim))
+    return out
+
+
+def filled(lines, block):
+    """Do lines of text (as from lines_on_page) fill this part of the page (x0, y0, x1, y1)? Three at least, most of them almost as wide as the block"""
+    inside = [b for b in ((min(x for x, _ in q), min(y for _, y in q), max(x for x, _ in q), max(y for _, y in q)) for _, _, q in lines) if _in_box(b, block)]
+    width, height = block[2] - block[0], block[3] - block[1]
+    return (len(inside) >= 3 and sum((b[2] - b[0]) * (b[3] - b[1]) for b in inside) >= FILLED[0] * width * height
+            and float(np.median([b[2] - b[0] for b in inside])) >= FILLED[1] * width)
+
+
+def _around(boxes):
+    return min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
+
+
+def _high(boxes):
+    return float(np.median([b[3] - b[1] for b in boxes]))
+
+
+def _in_box(b, box):
+    return box[0] <= (b[0] + b[2]) / 2 < box[2] and box[1] <= (b[1] + b[3]) / 2 < box[3]
+
+
+def _together(a, b, high=None):
+    """Is the one box below the other, or beside it at the same height?"""
+    return (min(a[2], b[2]) - max(a[0], b[0]) >= 0.5 * min(a[2] - a[0], b[2] - b[0])
+            and max(a[1], b[1]) - min(a[3], b[3]) < PASSAGE_GAP * (high or max(a[3] - a[1], b[3] - b[1])))
+
+
 def columns(lines, page_ink):
     """The rows of the page, column by column: [rows of the text] or [rows of the text, rows of the margin]. Where notes stand in the margin, PaddleOCR often
     takes them and the line next to them for one, joins two lines or misses one; the regular distance of the lines and the ink show what is missing."""
@@ -102,7 +197,8 @@ def columns(lines, page_ink):
     if not parts:
         return []
     long = [r for r in parts if r.x1 - r.x0 > 4 * r.height] or parts
-    usual = float(np.median([r.height for r in long]))
+    script = [r for r in long if r.score < UNREADABLE]
+    usual = float(np.median([r.height for r in (script if len(script) >= 3 else long)]))         # (a printed heading is often smaller than the writing)
     parts = [r for r in parts if r.height < 1.9 * usual or r.score >= UNREADABLE]                # (two or more lines in one box: they are found again below)
     cut = _margin(parts, page_ink, usual)
     if cut is None:
@@ -388,6 +484,10 @@ def _place(texts, page_rows, page_ink):
         else:
             y = above.left + 0.9 * height * (i - before[i]) if above is not None else below.left - 0.9 * height * (after[i] - i)
         y = min(max(y, height / 2), len(page_ink) - height / 2)
-        row, per_letter = above or below, 0.45 * height
-        out.append((None, [(t, (row.x0 + a, y - height / 2, row.x0 + b, y + height / 2)) for t, (a, b) in zip(text.split(), _evenly([_letters(t) for t in text.split()], per_letter, 0))]))
+        spread = _evenly([_letters(t) for t in text.split()], 0.45 * height, 0)
+        long = spread[-1][1] if spread else 0
+        row = next((r for r in (above, below) if r is not None and r.x1 - r.x0 >= 0.6 * long), None) or max((r for r in (above, below) if r is not None), key=lambda r: r.x1 - r.x0)
+        width = page_ink.shape[1]
+        x0, k = max(0, min(row.x0, width - long)), min(1.0, width / max(1, long))                 # (words beyond the edge of the page would be lost)
+        out.append((None, [(t, (x0 + k * a, y - height / 2, x0 + k * b, y + height / 2)) for t, (a, b) in zip(text.split(), spread)]))
     return out

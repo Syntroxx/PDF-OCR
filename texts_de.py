@@ -74,6 +74,8 @@ DE = {
     "installed, uses {amount}": "geladen, belegt {amount}",
     "installed, better model available ({amount})": "geladen, besseres Modell verfügbar ({amount})",
     "There is a better model for handwriting ({amount}).": "Für Handschrift gibt es ein besseres Modell ({amount}).",
+    "installed, faster version available ({amount})": "geladen, schnellere Fassung verfügbar ({amount})",
+    "PaddleOCR can now read several times faster ({amount}).": "PaddleOCR kann jetzt um ein Mehrfaches schneller lesen ({amount}).",
     "waiting until recognition has finished …": "wartet, bis die Erkennung fertig ist …",
     "not installed, {amount} download": "nicht geladen, {amount} Download",
     "removing …": "wird entfernt …",
@@ -400,6 +402,8 @@ DE = {
     "Note: Qwen does not start ({error}).": "Hinweis: Qwen startet nicht ({error}).",
     "Note: The graphics unit failed; the processor now reads the handwriting.":
         "Hinweis: Die Grafikeinheit ist ausgefallen, Handschrift liest jetzt der Prozessor.",
+    "Note: Only {free} GB of the graphics card's memory are free, the handwriting model needs about {gb} GB. It is much slower this way; closing games, browsers and other programs helps.":
+        "Hinweis: Nur {free} GB Grafikspeicher sind frei, das Handschriftmodell braucht etwa {gb} GB. So liest es viel langsamer; Spiele, Browser und andere Programme zu schließen hilft.",
     "Note: Not enough free memory for old German handwriting (free: {free} GB, needed: about {gb} GB). Reading without it; closing other programs helps.":
         "Hinweis: Zu wenig freier Arbeitsspeicher für alte deutsche Schrift (frei: {free} GB, nötig etwa {gb} GB). Gelesen wird ohne das Modell; andere Programme zu schließen hilft.",
     "Note: Not enough free memory for GLM-OCR (free: {free} GB, needed: about {gb} GB). Reading without it; closing other programs helps.":

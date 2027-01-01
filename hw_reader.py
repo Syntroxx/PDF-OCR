@@ -3,7 +3,7 @@ finds the text blocks of a page on the processor, GLM-OCR (0.9 billion parameter
 is able to (via Vulkan, including one built into the processor), otherwise on the processor. The trial during setup has recorded in geraet.json
 which one it is.
 
-Usage:    python hw_reader.py FOLDER THREADS [--probe | --layout-gpu]
+Usage:    python hw_reader.py FOLDER THREADS [--probe | --layout-gpu | --onnx FOLDER DEVICE]
           FOLDER: llama-server.exe, GLM-OCR as GGUF, its vision part (mmproj…) and layout\\ with the layout model
 Protocol as in vl_reader.py, one line of JSON per request and answer:
           {"layout": "page.png"}                          -> {"id": n, "blocks": [[kind, [x0, y0, x1, y1]], …]}
@@ -13,7 +13,10 @@ Protocol as in vl_reader.py, one line of JSON per request and answer:
                                                              Once with "fell_back": true if the graphics unit failed and the processor continues
           {"formulas": "page.png"}                        -> {"formulas": [[LaTeX, score, [x0, y0, x1, y1]], …]} as from paddle_reader.py: the same model finds the formulas,
                                                              GLM-OCR reads them (2026-12-25: 0.5 to 3 instead of 10 seconds per formula, better on scans and handwriting)
+A request with "to": n gets an answer with "to": n. On a graphics unit GLM-OCR reads the blocks of several requests at the same time, so the answers may
+come in another order.
 With --layout-gpu (readers.FormulaServiceGLM, in the environment paddle_gpu), the layout model runs on the NVIDIA graphics card.
+With --onnx FOLDER DEVICE, it calculates with ONNX Runtime, as in paddle_reader.py.
 With --probe (modules.py): read a sample image on the processor and the graphics unit, choose the device, report {"probe": text, "device": …}
 and end (return code 0, or {"error": …} and 1 after an error)."""
 import collections
@@ -22,7 +25,9 @@ import json
 import os
 import re
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))     # for transcriber.py (-I leaves out the folder of the script)
@@ -40,9 +45,38 @@ FORMULA_WHOLE = 5e5                                               # larger ones 
 REMEMBERED_MAX = 32                                                # so many pages between layout and reading (pages run in parallel)
 
 
+writing = threading.Lock()
+
+
 def send(obj):
-    proto.write(json.dumps(obj, ensure_ascii=False) + "\n")
-    proto.flush()
+    with writing:
+        proto.write(json.dumps(obj, ensure_ascii=False) + "\n")
+        proto.flush()
+
+
+def answer(number, action):
+    """Send the result of action() with the number of its request: the model in llama-server works on several requests at the same time"""
+    try:
+        result = action()
+    except Exception as e:                                      # noqa: BLE001
+        result = {"error": f"{type(e).__name__}: {e}"[:500]}
+    send({**result, **number})
+
+
+def serve(work):
+    """Carry out the requests from stdin. work(request) -> answer, or a function that produces it next to the other requests"""
+    for line in sys.stdin:
+        number = {}
+        try:
+            request = json.loads(line)
+            number = {"to": request["to"]} if "to" in request else {}
+            result = work(request)
+            if callable(result):
+                threading.Thread(target=answer, args=(number, result), daemon=True).start()
+            else:
+                send({**result, **number})
+        except Exception as e:                                  # noqa: BLE001
+            send({"error": f"{type(e).__name__}: {e}"[:500], **number})
 
 
 def chosen_device():
@@ -57,7 +91,9 @@ def start(device, fallback=True):
     """llama-server with GLM-OCR on this device. 28 x 28 pixels per image token. -fa on: without flash attention, a large block on the processor needs 4
     instead of 2 GB and 55 instead of 35 s (same text; only llama.cpp with CUDA crashed with it). If the graphics unit fails, the processor continues."""
     processor = dict(options=["-t", THREADS, "-fa", "on", "-ngl", "0", "--device", "none", "--no-mmproj-offload"], environment={}, time_limit=600)
-    graphics = dict(options=["-t", THREADS, "-fa", "on", "-ngl", "99", "--device", device], environment=VULKAN, time_limit=240, fallback=processor if fallback else None)
+    graphics = dict(options=["-t", THREADS, "-fa", "on", "-ngl", "99", "--device", device], environment=VULKAN, time_limit=240, fallback=processor if fallback else None,
+                    # next to Qwen it only reads formulas, one after the other (every further place costs 0.25 GB), and only needs its 2 GB of graphics memory for that
+                    **(dict(slots=1, idle=20, later=True) if "--layout-gpu" in sys.argv else dict(slots=SLOTS)))
     gguf = sorted(FOLDER.glob("*.gguf"))
     vision_part = next(p for p in gguf if p.name.startswith("mmproj"))
     return Transcriber(str(FOLDER / "llama-server.exe"), str(next(p for p in gguf if p != vision_part)), str(vision_part), task="Text Recognition:", context=4096, image_max=2048,
@@ -88,6 +124,17 @@ def load_layout():
     options = dict(model_name=LAYOUT, model_dir="layout", threshold=THRESHOLD)
     if "--layout-gpu" in sys.argv[3:]:
         return LayoutDetection(device="gpu:0", **options)
+    if "--onnx" in sys.argv[3:]:                                # the same boxes (18 pages: at most 0.001 pixels apart) in 0.1 s on a graphics unit, 0.5 s on the processor
+        from transcriber import onnx_engine
+        folder, device = sys.argv[sys.argv.index("--onnx") + 1:][:2]
+        os.environ["OMP_NUM_THREADS"] = THREADS
+        try:
+            sys.path.insert(0, folder)                          # onnxruntime lies next to its models
+            model = LayoutDetection(**dict(options, model_dir=os.path.join(folder, LAYOUT)), **onnx_engine(device))
+            model.predict(np.full((400, 300, 3), 255, np.uint8), layout_nms=True)
+            return model
+        except Exception as e:                                  # noqa: BLE001 – then with PaddlePaddle
+            print("ONNX Runtime:", e)
     import paddle.inference as paddle_inference
     create_predictor = paddle_inference.create_predictor
 
@@ -108,7 +155,7 @@ def load_layout():
 
 transcriber = None
 try:
-    from transcriber import VULKAN, Transcriber, vulkan_devices
+    from transcriber import SLOTS, VULKAN, Transcriber, vulkan_devices
     transcriber = start("" if "--probe" in sys.argv[3:] else chosen_device())     # right away: it loads while PaddlePaddle starts
     import cv2
     import numpy as np
@@ -124,16 +171,21 @@ except Exception as e:                                          # noqa: BLE001
 
 
 found = collections.OrderedDict()                                # checksum of the image -> what the layout model has found there
+finding = threading.Lock()
 
 
 def layout_boxes(image):
     """[(kind, score, box)] of the layout model. The formulas and the text blocks of a page are asked for one after the other: calculate only once"""
     key = hashlib.blake2b(image.tobytes(), digest_size=16).digest()
-    if key not in found:
-        found[key] = [(b["label"], float(b["score"]), [float(v) for v in b["coordinate"]]) for b in layout.predict(image, layout_nms=True)[0]["boxes"]]
-        while len(found) > REMEMBERED_MAX:
-            found.popitem(last=False)
-    return found[key]
+    with finding:
+        if key not in found:
+            found[key] = [(b["label"], float(b["score"]), [float(v) for v in b["coordinate"]]) for b in layout.predict(image, layout_nms=True)[0]["boxes"]]
+            while len(found) > REMEMBERED_MAX:
+                found.popitem(last=False)
+            if "--layout-gpu" in sys.argv[3:]:
+                import paddle
+                paddle.device.cuda.empty_cache()                # the other models need the memory of the graphics card more
+        return found[key]
 
 
 def layout_of(image):
@@ -172,22 +224,25 @@ def read_formula(crop):
     return latex_of(transcriber.read([cv2.resize(crop, None, fx=f, fy=f, interpolation=cv2.INTER_CUBIC) if f > 1 else crop], "Formula Recognition:")[0])
 
 
+regions = ThreadPoolExecutor(SLOTS)
+
+
 def formulas_of(image):
     """Formula regions of the page and their content as LaTeX (like formulas in paddle_reader.py)"""
-    out = []
-    for kind, score, box in layout_boxes(image):
+    def region(part):
+        kind, score, box = part
         x0, y0, x1, y1 = (max(0, int(round(v))) for v in box)
         if kind != "formula" or score < FORMULA_MIN or x1 - x0 < 4 or y1 - y0 < 4:
-            continue
+            return []
         # The answer for a long calculation would be cut off (Transcriber.read then returns nothing): line by line. Everything else in one piece, because white
         # gaps are not only between lines, also between a sum and its limits (development pages: 262 instead of 315 wrong characters)
         crop = image[y0:y1, x0:x1]
         lines = formula_lines(crop) if crop.shape[0] * crop.shape[1] > FORMULA_WHOLE else []
         latex = "" if lines else read_formula(crop)
         lines = lines or ([] if latex else formula_lines(crop))
-        out += [[read_formula(crop[top:bottom]), score, [float(x0), float(y0 + top), float(x1), float(y0 + bottom)]] for top, bottom in lines] or [
+        return [[read_formula(crop[top:bottom]), score, [float(x0), float(y0 + top), float(x1), float(y0 + bottom)]] for top, bottom in lines] or [
             [latex, score, [float(x0), float(y0), float(x1), float(y1)]]]
-    return out
+    return [f for r in regions.map(region, layout_boxes(image)) for f in r]
 
 
 def probe():
@@ -234,38 +289,40 @@ if "--probe" in sys.argv[3:]:
     finally:
         transcriber.close()
     sys.exit(0)
-send({"ready": True, "server": transcriber.proc.pid})
+send({"ready": True, "server": transcriber.proc.pid if transcriber.proc is not None else None})
 
 remembered, latest_id, reported = collections.OrderedDict(), 0, False              # id -> (image, blocks)
-for line in sys.stdin:
-    try:
-        request = json.loads(line)
-        if "certain" in request:                                # how sure is GLM-OCR of the first words of this block? (is this a script it can read?)
-            image, (x0, y0, x1, y1) = remembered[request["certain"]][0], [max(0, round(v)) for v in request["box"]]
-            text, sure, tokens, _ = transcriber.certain(image[y0:y1, x0:x1])
-            send({"certain": sure, "tokens": tokens, "text": text})
-            continue
-        if "read" in request:
-            nr, boxes = request["read"], [[round(v) for v in b] for b in request.get("boxes") or []]
-            image, blocks = remembered[nr] if request.get("more") else remembered.pop(nr)
-            answer = {"blocks": transcriber.transcribe(image, [b for b in blocks if b[1] in boxes], sure=bool(request.get("sure"))) if boxes else []}
-            if transcriber.fell_back and not reported:
-                answer["fell_back"] = reported = True
-            send(answer)
-            continue
-        with open(request.get("formulas") or request["layout"], "rb") as f:                # (cv2.imread fails on Windows with paths that contain umlauts)
-            image = cv2.imdecode(np.frombuffer(f.read(), np.uint8), cv2.IMREAD_COLOR)
-        if "formulas" in request:
-            answer = {"formulas": formulas_of(image)}
-            if transcriber.fell_back and not reported:
-                answer["fell_back"] = reported = True
-            send(answer)
-            continue
-        blocks, latest_id = layout_of(image), latest_id + 1
-        remembered[latest_id] = image, blocks
-        while len(remembered) > REMEMBERED_MAX:
-            remembered.popitem(last=False)
-        send({"id": latest_id, "blocks": blocks})
-    except Exception as e:                                      # noqa: BLE001
-        send({"error": f"{type(e).__name__}: {e}"[:500]})
+
+
+def noted(result):
+    """… with a note, once, that the graphics unit has failed and the processor continues"""
+    global reported
+    if transcriber.fell_back and not reported:
+        result["fell_back"] = reported = True
+    return result
+
+
+def work(request):
+    global latest_id
+    if "certain" in request:                                    # how sure is GLM-OCR of the first words of this block? (is this a script it can read?)
+        image, (x0, y0, x1, y1) = remembered[request["certain"]][0], [max(0, round(v)) for v in request["box"]]
+        return lambda: dict(zip(("text", "certain", "tokens"), transcriber.certain(image[y0:y1, x0:x1])))
+    if "read" in request:
+        nr, boxes = request["read"], [[round(v) for v in b] for b in request.get("boxes") or []]
+        image, blocks = remembered[nr] if request.get("more") else remembered.pop(nr)
+        wanted = [b for b in blocks if b[1] in boxes] + [["text", b] for b in boxes if b not in [k[1] for k in blocks]]        # (also places outside the layout)
+        return (lambda: noted({"blocks": transcriber.transcribe(image, wanted, sure=bool(request.get("sure")))})) if boxes else {"blocks": []}
+    with open(request.get("formulas") or request["layout"], "rb") as f:                # (cv2.imread fails on Windows with paths that contain umlauts)
+        image = cv2.imdecode(np.frombuffer(f.read(), np.uint8), cv2.IMREAD_COLOR)
+    blocks = layout_of(image)                                   # (here, because PaddlePaddle can only calculate one page after the other; remembered in found)
+    if "formulas" in request:
+        return lambda: noted({"formulas": formulas_of(image)})
+    latest_id += 1
+    remembered[latest_id] = image, blocks
+    while len(remembered) > REMEMBERED_MAX:
+        remembered.popitem(last=False)
+    return {"id": latest_id, "blocks": blocks}
+
+
+serve(work)
 transcriber.close()

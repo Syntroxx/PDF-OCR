@@ -1865,6 +1865,14 @@ def suspicious(words):
     return q < 0.6 * total or (vertical > 0.3 * total and q < 0.9 * total)
 
 
+def maybe_blackletter(words):
+    """Is the page perhaps printed in blackletter although it has been read quite well? The model for today's print reads the long s as f ("Geift", "wiffen"): some
+    unknown words with an f are enough for a look by the script detection. It is reliable: no false alarm on 230 pages, real blackletter with a confidence of 12 to 35."""
+    unknown = {lexicon.core_of(w.text) for w in words if "f" in w.text[:-1] and not lexicon.is_valid(w.text)}
+    return len(unknown) >= max(BLACKLETTER_WORDS, BLACKLETTER_SHARE * len(words))
+
+
+BLACKLETTER_WORDS, BLACKLETTER_SHARE = 4, 0.02    # so many different ones on the page, and this share of its words
 ORIENTATION_SAMPLES = 3               # samples for the rotation of a scan (_reading_rotation)
 ORIENTATION_DPI = 300                # (150 dpi is not enough for fine print: the detection then stays uncertain)
 ORIENTATION_MAX_PT2 = 2.1e6          # larger pages (above A2) are not checked: the image would be too large, _ocr_upright catches single ones
@@ -1947,14 +1955,19 @@ def _reading_rotation(doc, rotations, threads, log=print):
         return rotations
     samples = [scans[(2 * k + 1) * n // (2 * ORIENTATION_SAMPLES)] for k in range(ORIENTATION_SAMPLES)] if n >= ORIENTATION_SAMPLES else scans
     turns, read_blocks = collections.Counter(), set()
-    for i in samples:
-        pix = doc[i].get_pixmap(dpi=ORIENTATION_DPI, colorspace=pymupdf.csGRAY, alpha=False)
-        gray = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.stride)[:, :pix.width]
+
+    def turn_of(gray):
+        """-> (rotation or None, has the trial reading decided?)"""
         d = detect_orientation(gray, ORIENTATION_DPI / 72, threads, sure=True)[0]
         if d is None and has_ink(gray):
-            d = _orientation_by_reading(gray, ORIENTATION_DPI / 72, threads)
-            read_blocks.add(d)
-        turns[d] += 1
+            return _orientation_by_reading(gray, ORIENTATION_DPI / 72, threads), True
+        return d, False
+    images = [doc[i].get_pixmap(dpi=ORIENTATION_DPI, colorspace=pymupdf.csGRAY, alpha=False) for i in samples]        # (PyMuPDF: only in this thread)
+    with ThreadPoolExecutor(len(samples)) as pool:
+        for d, by_reading in pool.map(turn_of, [np.frombuffer(p.samples, np.uint8).reshape(p.height, p.stride)[:, :p.width] for p in images]):
+            turns[d] += 1
+            if by_reading:
+                read_blocks.add(d)
     found = [(d, k) for d, k in turns.items() if d is not None]
     if len(found) != 1 or not found[0][0]:
         return rotations
@@ -2174,7 +2187,7 @@ def ocr_page_paddle(pimg, pool, threads=1, fast=False, service=None, small=None,
     if not is_worthwhile and not (ink and pimg.formulas) and not with_vl:
         return without_paddle()
     frame = None if img_rot else readers.ink_frame(rgb, px_per_pt, small.template)
-    vl_image = rgb if with_vl else None                 # (stays for the handwriting model, which reads last; rgb is freed before)
+    vl_image = rgb if with_vl or pimg.script else None  # (stays for the handwriting models, which read last; rgb is freed before)
     formulas, script, layout, on_page, doubtful = [], None, [], None, False
 
     def read_formulas():
@@ -2185,12 +2198,16 @@ def ocr_page_paddle(pimg, pool, threads=1, fast=False, service=None, small=None,
             return _insert_old_script(words, script, pimg), weights
         words, weights = _insert_formulas(words, weights, formulas)   # it only reads what could replace this reading
         done = [r for _, r, *_ in formulas[0]] if formulas and service.with_handwriting else []
-        sure = {} if doubtful else None
-        vl = _vl_read(service, vl_image, frame, px_per_pt, img_rot, pimg, report, words, done, *layout, sure=sure) if with_vl else []
+        sure = {}
+        vl = _vl_read(service, vl_image, frame, px_per_pt, img_rot, pimg, report, words, done, *layout, sure=sure, lines=on_page) if with_vl else []
         late = _old_script(service, vl_image, on_page, img_rot, px_per_pt, pimg, with_vl, report, frame, read=(vl, sure)) if doubtful else None
         if late:
             return _insert_old_script(words, late, pimg), weights
-        return _vl_insert(words, weights, vl)
+        words, weights = _vl_insert(words, weights, vl)
+        passages = None
+        if pimg.script and on_page:
+            passages = _old_passages(service, vl_image, on_page, img_rot, px_per_pt, (vl, sure), [r for _, r, *_ in formulas[0]] if formulas else [], report)
+        return (_insert_old_script(words, passages, pimg) if passages else words), weights
     if not is_worthwhile:
         formulas = read_formulas()
         return finish(*without_paddle())
@@ -2204,8 +2221,9 @@ def ocr_page_paddle(pimg, pool, threads=1, fast=False, service=None, small=None,
     t_end = time.perf_counter()
     TIMES.add("p_wait", (t_begin[0] if t_begin else t_end) - t_req)
     TIMES.add("p", t_end - (t_begin[0] if t_begin else t_end))
-    if pimg.script and lines:
+    if lines and (with_vl or pimg.script):
         on_page = old_script.lines_on_page(lines, frame)
+    if pimg.script and lines:
         doubtful = with_vl and old_script.doubtful(on_page)
         if doubtful:                                   # the usual model reads the page first, as it would anyway (finish); a sample for the comparison would only cost time
             service.old_script_ahead(_script_memory)
@@ -2777,7 +2795,8 @@ VL_VALID_STAYS = 0.8       # ... and at least this many valid words compared wit
 VL_PAGE_RULE = True         # on pages with handwriting (_vl_read) _vl_sufficient is enough for the other blocks of text
 VL_PAGE_MIN, VL_PAGE_SHARE = 3, 0.10   # page of many short blocks: this much less nonsense in total (words, share), ...
 VL_PAGE_CORRECTED = 0.5        # ... and at least this much of the nonsense in their blocks of text corrected (_vl_whole_page)
-VL_PRINTED, VL_PRINTED_MIN = 0.6, 3    # a block is printed if Tesseract reads at least this share of PaddleOCR's words the same (from this many on)
+VL_PRINTED, VL_PRINTED_MIN = 0.7, 3    # a block is printed if Tesseract reads at least this share of PaddleOCR's words the same (from this many on). Between 0.6 and
+                              # 0.7 the model read better in all of 5 development sets, neat handwriting as well as bad print, and there were 7 such blocks on 89 printed pages
 VL_ALL_PRINTED = (8, 0.9)            # ... and on a page with handwriting only from this many words and this share on
 TABLE_AGREED, TABLE_MIN = 0.65, 4       # a table contains handwriting if Tesseract reads less than this share of PaddleOCR's words and numbers the same
                                          # (development tables: filled in by hand up to 0.62, printed from 0.70 on; with 0.8 the models also read badly scanned printed tables and lost words) and at least this many differently ...
@@ -2790,6 +2809,13 @@ VL_AGREED_MANY, VL_MANY = 0.48, 30  # (at least this many; the higher share if t
                               # With 0.6 the regression set lost 9 of 2935 hits; per block instead of per page, print lost 10 words
 VL_BY_HAND, VL_BY_HAND_MIN = 0.2, 5    # a single block is handwriting if Tesseract reads at most this share of PaddleOCR's words (at least this many) the same.
                               # Of 368 blocks on 122 printed development pages that is true of three
+VL_SURE = (0.9, 0.7), (0.8, 0.5)     # a block also counts if the model is this sure of it and Tesseract and PaddleOCR read less than this share of its words the same
+VL_DOUBTFUL = 8, 0.6, 0.4     # blocks that they read differently so often (words at least, share that is the same) are always read: handwriting next to print. Of 134 printed
+                              # blocks of this size on development pages 7 are below that, of 63 handwritten ones 61. The second share: for text outside the layout
+VL_MORE = 0.75, 2, 5, 0.25    # ... or if it is this sure, reads so many times as many valid words (and this many more), and at most this share of its words is unknown
+VL_ASTRAY = 8, 0.4, 0.6       # a block does not count if the model has less than this share of the words (at least so many) that Tesseract and PaddleOCR both read there
+                              # (Qwen translated an English paragraph: 0.2; right readings 0.5 to 1, mostly above 0.8). The third value: they have to agree on this share
+VL_LIKE = 0.8                 # ... similar: ratio of difflib, minus a little for the distance in the block (_vl_corrected)
 VL_LETTERS = True             # (see _vl_keeps)
 VL_FORMULA = frozenset({"display_formula", "inline_formula"})   # formula blocks of the handwriting model (see _vl_insert)
 VL_REPEATS = re.compile(r"(.{2,40}?)\1{3,}", re.S)   # the model went round in circles (2000 words on a screenshot)
@@ -2803,6 +2829,7 @@ _VL_IDENTIFIER = re.compile(r"^[A-Za-z]{1,3}\d+(?:[-/][A-Za-z]{1,3}\d+)*$")   # 
 
 FORMULAS_GPU = True            # if the graphics card reads along (_vl_on), it also reads the formulas (readers.FormulaServiceGPU):
                               # the same models, a process of its own instead of waiting behind the lines in the processor's service
+WAITING_PAGES = 3            # with accuracy "Best", up to so many times as many pages are in progress as are being read by Tesseract at the same time
 LINES_GPU = True             # ... and the lines that PaddleOCR finds on the processor (readers.LineServiceGPU:
                               # like the processor without TF32; reading is the expensive part)
 
@@ -2823,7 +2850,7 @@ def _script_on(service, script=None):
     return service is not None and bool(script) and readers.old_script_folder() is not None
 
 
-def _vl_read(service, rgb, frame, px_per_pt, img_rot, pimg, report, words, done=(), known=None, sure=None):
+def _vl_read(service, rgb, frame, px_per_pt, img_rot, pimg, report, words, done=(), known=None, sure=None, lines=None):
     """Blocks of text on the page read by the handwriting model -> ([(lines of readable text, rectangle, kind)] in display coordinates (pt,
     rotated like the image for PaddleOCR), orientation), without the kinds VL_WITHOUT and without blocks in which the model went round
     in circles.
@@ -2834,7 +2861,9 @@ def _vl_read(service, rgb, frame, px_per_pt, img_rot, pimg, report, words, done=
     needed, no block at all on 41 of 55 pages). The model reads every block on its own: a block is read exactly as it is
     within the whole page (checked).
     known: layout of the page, if the model has already been asked for it (_script_sample). sure: None or a dictionary; all blocks of text of the page are
-    added to it with how sure the model is of its reading (rectangle -> 0 to 1; 0: not read)."""
+    added to it with how sure the model is of its reading (rectangle -> 0 to 1; 0: not read). lines: what PaddleOCR has found (old_script.lines_on_page), for text
+    outside the blocks of the layout.
+    -> ([(lines, rectangle, kind, …), …], (rotation, width, height), a page with handwriting?, {rectangles of the blocks that count anyway: _vl_trusted})"""
     where = "gpu" if readers.vl_available() else "cpu"
     report("v", 0.0, T("waiting for the graphics card") if where == "gpu" else T("waiting for the handwriting model"))
     t0 = time.perf_counter()
@@ -2856,18 +2885,34 @@ def _vl_read(service, rgb, frame, px_per_pt, img_rot, pimg, report, words, done=
     if sure is not None:
         sure.update({tuple(rectangle(box)): 0.0 for kind, box in layout if kind not in VL_WITHOUT and kind not in VL_FORMULA})
 
+    language = {"english": True} if lexicon.english_page(w.text for w in words) else {}
+
+    def astray(rect, lines):
+        """Has the model written something else than what stands there (a translation, a summary)? Then the words are missing that the program has certainly read.
+        Only for print: in handwriting Tesseract and PaddleOCR often make the same mistakes"""
+        same_words = [yes for p, yes in single if rect.contains(p)]
+        if n and sum(same_words) < VL_ASTRAY[2] * len(same_words):
+            return False
+        inside = _vl_in_block(words, rect, to_display)
+        certain = [w for w, b in inside if any(yes and b.contains(p) for p, yes in single)] if n else [w for w, _ in inside if w.conf >= 80 and w.support > 1 and _vl_wordlike(w.text)]
+        certain, there = (collections.Counter(old_script.plain(t) for t in x) for x in ([w.text for w in certain], [t for z in lines for t in z.split()]))
+        return certain.total() >= VL_ASTRAY[0] and (certain & there).total() < VL_ASTRAY[1] * certain.total()
+
     def read(boxes, carry_on=False, table=False):
         raw = service.vl_read(number, boxes, more=carry_on, table=table, on_begin=lambda: report("v", 0.0, T("reading handwriting"), clock=True, where=where),
-                              **({"sure": True} if sure is not None and not table else {}))
+                              **({"sure": True} if sure is not None and not table else {}), **language)
         out = []
         for kind, box, t, *how_sure in raw or []:
+            kind = "text" if box in drawn else kind
             if how_sure:
                 sure[tuple(rectangle(box))] = how_sure[0]
             if kind in VL_WITHOUT and not table or not table and VL_REPEATS.search("".join(t.split())):
                 continue
             lines = readers.vl_table(t) if table else readers.vl_lines(t)
-            if table and VL_REPEATS_TABLE.search("".join("".join(z.split()) for z in lines)):
+            if table and VL_REPEATS_TABLE.search("".join("".join(z.split()) for z in lines)) or not table and astray(rectangle(box), lines):
                 continue
+            if lines and where == "cpu" and not table and kind not in VL_FORMULA:
+                lines = _vl_corrected(lines, [w for w, _ in _vl_in_block(words, rectangle(box), to_display)])
             if lines:
                 out.append((lines, rectangle(box), "table" if table else kind))
         return out
@@ -2905,7 +2950,22 @@ def _vl_read(service, rgb, frame, px_per_pt, img_rot, pimg, report, words, done=
         g = same(box, single)
         return kind not in VL_FORMULA and len(g) >= VL_BY_HAND_MIN and sum(g) <= VL_BY_HAND * len(g)
     notes = [box for kind, box, _ in old if by_hand(kind, box)]                 # handwriting among print
-    read_blocks = [box for _, box, a in old if disagree or box in notes or _vl_can_replace(a) and not printed(box)]
+
+    def doubtful(kind, box, share=VL_DOUBTFUL[1]):
+        g = same(box, single)
+        return kind not in VL_FORMULA and len(g) >= VL_DOUBTFUL[0] and sum(g) < share * len(g)
+    # The layout model overlooks faint handwriting: text that PaddleOCR has found outside its blocks is read too if it looks like handwriting
+    more = [[x0 - ox, y0 - oy, x1 - ox, y1 - oy] for x0, y0, x1, y1 in old_script.overlooked(lines or [], [(b[0] + ox, b[1] + oy, b[2] + ox, b[3] + oy) for _, b in layout])]
+    more = [["text", [max(0, round(v)) for v in box]] for box in more if disagree or doubtful("text", box, VL_DOUBTFUL[2])]
+    # ... or takes it for a drawing
+    drawn = [box for kind, box in layout if kind in ("image", "chart") and (disagree or doubtful("text", box, VL_DOUBTFUL[2]))
+             and old_script.filled(lines or [], (box[0] + ox, box[1] + oy, box[2] + ox, box[3] + oy))]
+    layout, more = [b for b in layout if b[1] not in drawn] + more, more + [["text", box] for box in drawn]
+    layout += [["text", box] for box in drawn]
+    old = old + [(kind, box, _vl_old(words, rectangle(box), to_display)) for kind, box in more]
+    if sure is not None:
+        sure.update({tuple(rectangle(box)): 0.0 for _, box in more})
+    read_blocks = [box for kind, box, a in old if disagree or box in notes or doubtful(kind, box) or _vl_can_replace(a) and not printed(box)]
     out = read(read_blocks, carry_on=True) if read_blocks else []
     handwriting = disagree or bool(notes) or any(_vl_replaces(*pair(z, r)) for z, r, _ in out)
     # 2. otherwise: if the nonsense is spread over many short blocks (headings, bullet points), judge the page as a whole
@@ -2927,7 +2987,9 @@ def _vl_read(service, rgb, frame, px_per_pt, img_rot, pimg, report, words, done=
     # 4. on pages with handwriting the other blocks of text (_vl_sufficient) and all formula blocks count too, except for pure print
     out += read([box for kind, box, _ in old if handwriting and box not in read_blocks and (VL_PAGE_RULE or kind in VL_FORMULA) and not printed(box, *VL_ALL_PRINTED)])
     TIMES.since("vl", t0)
-    return (out, (img_rot, w0, h0), handwriting) if out else []
+    trusted = {tuple(r) for z, r, kind, *_ in out if sure and kind != "table" and kind not in VL_FORMULA and _vl_trusted(
+        sure.get(tuple(r), 0.0), *pair(z, r), [yes for p, yes in single if r.contains(p)])}
+    return (out, (img_rot, w0, h0), handwriting, trusted) if out else []
 
 
 SCRIPT_UNREADABLE = 0.72   # the usual handwriting model is less sure than this of the first words of a block: it cannot read the script. Blocks in Kurrent 0.42 to
@@ -2941,10 +3003,16 @@ SCRIPT_WORDS = 30, 8      # words of the usual model to compare, if it has alrea
 SCRIPT_CLEAR = 0.7, 0.8   # then so many of them have to be the same, and it has to be this sure of the whole block: Qwen can read the beginning of some pages in
                           # Kurrent and loses its way afterwards
 SCRIPT_BEGINNING = 400    # pixels (5 cm) of the block at least, or a third of it: enough for the first words, and Kurrent Transcriber has less to look at
+SCRIPT_PASSAGE = 1.5, 0.3   # a passage in old script on a printed page: in the reading of PaddleOCR fewer words per line or at least this share of them unknown (Kurrent
+                          # 0.35 to 0.75). Three unreadable lines one below the other hardly occur in print: none on 17 pages
+SCRIPT_BETTER = 0.15      # ... or in a passage if so many fewer of its words are unknown (an invoice in Kurrent 0.16 instead of 0.39; modern notes 0.17 instead of 0.20)
+SCRIPT_SINGLE = 12        # at most so many single lines are read after the passages of a page
+SCRIPT_MIN_SHORT = 0.85   # ... and it has to be this sure of them: a few words cannot be checked in another way
 SCRIPT_UPRIGHT = 0.78     # Kurrent Transcriber is this sure of the first words of a page that lies right (0.85 to 0.99; upside down 0.41 to 0.69)
 SCRIPT_MIN = 0.8          # less sure than this of the whole page is no reading (0.96 to 0.99)
 SCRIPT_PER_LINE = 60      # tokens at most per line on the page (about 20 are usual): going round in circles then does not take minutes
 SCRIPT_LINE = 1000        # number of the first block that Kurrent Transcriber has read (Word.line; the usual model starts at 0)
+SCRIPT_FORMULAS = 0.2     # commands of LaTeX per line in its reading: from here on (and two at least) they are formulas, not old script
 SCRIPT_NONSENSE = 0.4     # at most this share of its words may be nonsense (old spelling and names: 0.13 to 0.24)
 
 
@@ -2978,7 +3046,7 @@ def _old_script(service, rgb, lines, img_rot, px_per_pt, pimg, with_vl, report, 
             if page is None or usual is not None and page[1] < SCRIPT_VERY_SURE:
                 return None
             turn, _, rows, texts, placed = page
-            pages.append((turn, (x0, x1 - x0, h), rows, texts, placed))
+            pages.append((turn, (x0, 0, x1 - x0, h), rows, texts, placed))
         if usual is not None and _script_agreed(usual, [z for *_, texts, _ in pages for z in texts]):
             return None                                         # both read the same: modern handwriting, and the usual model knows it better
         out = img_rot, px_per_pt, pages
@@ -3056,13 +3124,60 @@ def _script_sample(service, rgb, frame, report):
     return [t for t in words if len(t) >= 3] or None, (x0, y0, x1, y1), layout
 
 
-def _read_old_script(service, rgb, lines, report):
+def _old_passages(service, rgb, lines, img_rot, px_per_pt, read, formulas, report):
+    """Passages in old script on a page that is printed for the most part (work sheets, forms, books about it): Kurrent Transcriber only reads these parts of the
+    image. lines: see old_script.lines_on_page; read: what the usual model has read of the page, and how sure it was (_vl_read); formulas: their rectangles. -> as from _old_script"""
+    t0, out, known = time.perf_counter(), [], [tuple(v * px_per_pt for v in r) for r in formulas]
+    found = [(p, False) for p in old_script.passages(lines, rgb.shape[1], rgb.shape[0], known=known)]
+    while found:
+        ((x0, y0, x1, y1), inside), rest = found.pop(0)
+        known.append((x0, y0, x1, y1))
+        area = pymupdf.Rect(*(v / px_per_pt for v in (x0, y0, x1, y1)))
+        bad = [text for text, score, _ in inside if score < old_script.UNREADABLE]
+        words = [t for text in bad for t in text.split() if _vl_wordlike(t)]
+        # Print that is hard to read has known words. (Of some hands PaddleOCR reads hardly a word per line)
+        usual, usual_lines = _script_usual(*read, area)
+        # If the usual model could read the passage, it is modern handwriting
+        if usual < SCRIPT_CLEAR[1] and (
+                rest or len(words) < SCRIPT_PASSAGE[0] * len(bad) or _vl_nonsense(words) >= SCRIPT_PASSAGE[1] * len(words)):
+            page = _read_old_script(service, rgb[y0:y1, x0:x1], [(text, score, [(min(max(x, x0), x1) - x0, min(max(y, y0), y1) - y0) for x, y in q])
+                                                                 for text, score, q in inside], report, passage=True, short=rest)
+            if page is not None and (usual < SCRIPT_UNREADABLE or page[1] >= SCRIPT_VERY_SURE or _script_nonsense(usual_lines) - _script_nonsense(page[3]) >= SCRIPT_BETTER):
+                turn, _, rows, texts, placed = page
+                out.append((turn, (x0, y0, x1 - x0, y1 - y0), rows, texts, placed))
+        if not found and not rest and out:                      # then the single lines that cannot be read are probably in old script too (forms, headings)
+            found = [(p, True) for p in old_script.passages(lines, rgb.shape[1], rgb.shape[0], 1, known)][:SCRIPT_SINGLE]
+    TIMES.since("vl", t0)
+    return (img_rot, px_per_pt, out) if out else None
+
+
+def _script_usual(vl, sure, area):
+    """What the usual model has read in this part of the page (vl, sure: from _vl_read) -> (how sure it was on average, 0.0 if it has read hardly anything
+    there; its lines)"""
+    read = {tuple(r): lines for lines, r, kind, *_ in (vl[0] if vl else []) if kind != "table"}
+    asked = [(r, (pymupdf.Rect(r) & area).get_area()) for r, how_sure in sure.items() if how_sure]
+    total = sum(share for _, share in asked)
+    if total < 0.3 * area.get_area():
+        return 0.0, []
+    return sum(sure[r] * share for r, share in asked if r in read) / total, [z for r, share in asked if share > 0.5 * pymupdf.Rect(r).get_area() for z in read.get(r, [])]
+
+
+def _script_nonsense(lines):
+    """Share of the words in these lines that are unknown (0.0 for a few words, which say too little)"""
+    words = [t for t in _vl_join([t for z in lines for t in z.split()]) if _vl_wordlike(t)]
+    return _vl_nonsense(words) / len(words) if len(words) >= SCRIPT_WORDS[1] else 0.0
+
+
+def _read_old_script(service, rgb, lines, report, passage=False, short=False):
     """-> (turn, how sure, rows, texts, placed) of a single page, see _old_script, or None. The script says nothing to the orientation detection of Tesseract, but the
-    model is clearly surest of a page that lies right."""
-    first, where_from = 90 if old_script.sideways(lines) else 0, _script_reports(report)
+    model is clearly surest of a page that lies right. passage: part of a page that does lie right; short: a single line or two."""
+    first, where_from = 90 if old_script.sideways(lines) and not passage else 0, _script_reports(report)
     best = 0.0, None, None
-    for turn in (first, first + 180):
+    for turn in (first,) if passage else (first, first + 180):
         image = np.ascontiguousarray(np.rot90(rgb, turn // 90))
+        if short:                                               # (nothing to try first)
+            best = 1.0, turn, image
+            break
         sample = service.old_script(image, **where_from)
         if sample is None:
             return None
@@ -3072,12 +3187,14 @@ def _read_old_script(service, rgb, lines, report):
             break
     _, turn, image = best
     r = service.old_script(image, 300 + SCRIPT_PER_LINE * len(lines), **where_from) if image is not None else None
-    if r is None or not r[2] or r[1] < SCRIPT_MIN:
+    if r is None or not r[2] or r[1] < (SCRIPT_MIN_SHORT if short else SCRIPT_MIN):
         return None
     text, sure, _ = r
+    if len(re.findall(r"\\[a-zA-Z]{2,}", text)) >= max(2, SCRIPT_FORMULAS * len(text.split("\n"))):
+        return None                                             # it writes formulas in LaTeX: notes with handwritten formulas
     texts = readers.vl_lines(text.replace("ſ", "s"))
     words = [t for t in _vl_join([t for z in texts for t in z.split()]) if _vl_wordlike(t)]
-    if len(words) < 8 or _vl_nonsense(words) > SCRIPT_NONSENSE * len(words):
+    if not words if short else len(words) < 8 or _vl_nonsense(words) > SCRIPT_NONSENSE * len(words):
         return None
     ink = old_script.ink(image)
     sides = old_script.columns(old_script.turned(lines, turn, rgb.shape[1], rgb.shape[0]), ink)
@@ -3090,26 +3207,39 @@ def _insert_old_script(words, script, pimg):
     img_rot, px_per_pt, pages = script
     w0, h0 = pimg.rgb.shape[1] / pimg.scale, pimg.rgb.shape[0] / pimg.scale          # unrotated, in pt
     old, out = list(words), []
-    for n, (turn, (x_part, w_part, h_part), rows, texts, placed) in enumerate(pages):
+    w_image, h_image = (v * px_per_pt for v in ((h0, w0) if img_rot in (90, 270) else (w0, h0)))
+    for n, (turn, (x_part, y_part, w_part, h_part), rows, texts, placed) in enumerate(pages):
         rot = (img_rot + turn) % 360
-        # A double page: the part has its own coordinates. Its left edge in the image that lies as img_rot says, in pixels, comes after turning back
+        # Part of a page (double page, passage): it has its own coordinates. Its corner in the image that lies as img_rot says, in pixels, comes after turning back
         w_turned, h_turned = (h_part, w_part) if turn in (90, 270) else (w_part, h_part)
 
-        def to_page(box, turn=turn, x_part=x_part, w_turned=w_turned, h_turned=h_turned):
+        def to_page(box, turn=turn, x_part=x_part, y_part=y_part, w_turned=w_turned, h_turned=h_turned):
             pts = _to_page([(box[0], box[1]), (box[2], box[3])], turn, w_turned, h_turned) if turn else [(box[0], box[1]), (box[2], box[3])]
-            x0, y0, x1, y1 = _bbox([((x + x_part) / px_per_pt, y / px_per_pt) for x, y in pts])
+            x0, y0, x1, y1 = _bbox([((x + x_part) / px_per_pt, (y + y_part) / px_per_pt) for x, y in pts])
             w1, h1 = (h0, w0) if img_rot in (90, 270) else (w0, h0)
             return _bbox(_to_page([(x0, y0), (x1, y1)], img_rot, w1, h1)) if img_rot else (x0, y0, x1, y1)
 
-        def in_part(w, turn=turn, x_part=x_part, w_part=w_part, h_part=h_part):
-            """Middle of an old word in the image of this part, or None if it is on the other page"""
+        def in_part(w, turn=turn, x_part=x_part, y_part=y_part, w_part=w_part, h_part=h_part):
+            """Middle of an old word in the image of this part, or None if it is outside (the edges of the page do not count)"""
             x0, y0, x1, y1 = _bbox(_rotate_pts([(w.x0, w.y0), (w.x1, w.y1)], img_rot, w0, h0)) if img_rot else (w.x0, w.y0, w.x1, w.y1)
-            x, y = (x0 + x1) / 2 * px_per_pt - x_part, (y0 + y1) / 2 * px_per_pt
-            if len(pages) > 1 and not 0 <= x < w_part:
+            x, y = (x0 + x1) / 2 * px_per_pt - x_part, (y0 + y1) / 2 * px_per_pt - y_part
+            if x < 0 < x_part or y < 0 < y_part or x >= w_part and x_part + w_part < w_image - 2 or y >= h_part and y_part + h_part < h_image - 2:
                 return None
             return _rotate_pts([(x, y)], turn, w_part, h_part)[0] if turn else (x, y)
-        stays = {id(row) for (row, _), text in zip(placed, texts) if row is not None and row.score >= old_script.READABLE and old_script.similar(row.text, text) >= old_script.SAME}
-        stays |= {id(row) for row in rows if row.score >= old_script.READABLE and not any(row is r for r, _ in placed)}
+        there = collections.defaultdict(list)                    # what the program has read in each line of the image: it can be less than PaddleOCR (blackletter)
+        for w in old:
+            at = in_part(w)
+            row = next((r for r in rows if r.contains(*at)), None) if at is not None else None
+            if row is not None:
+                there[id(row)].append((at[0], w.text))
+        stays = {id(row) for (row, _), text in zip(placed, texts) if row is not None and row.score >= old_script.READABLE and all(
+            old_script.similar(t, text) >= old_script.SAME for t in (row.text, " ".join(t for _, t in sorted(there[id(row)]))))}
+        inserted = [(ws[0][1], text) for (r, ws), text in zip(placed, texts) if ws and id(r) not in stays]
+        for row in rows:                                         # a readable line in the image without a line of the model: it has overlooked it, or has read it
+            if row.score >= old_script.READABLE and not any(row is r for r, _ in placed):         # together with its neighbour
+                near = (text for box, text in inserted if abs((box[1] + box[3]) / 2 - (row.left + row.right) / 2) < 1.5 * row.height)
+                if not old_script.plain(row.text) or not any(old_script.plain(row.text) in old_script.plain(text) for text in near):
+                    stays.add(id(row))
         remaining = []
         for w in old:
             at = in_part(w)
@@ -3222,6 +3352,44 @@ def _vl_sufficient(old, new):
     return _vl_nonsense(new) <= _vl_nonsense(old) and _vl_keeps(old, new)
 
 
+def _typed(w):
+    """Is this word of the program certainly typed text, not a part of a formula? Long enough, only letters, read with confidence, and known (or very long)"""
+    core = lexicon.core_of(w.text)
+    return (core.isalpha() and len(core) >= 5 and (w.support > 1 and w.conf >= 80 or w.conf >= 95)
+            and (lexicon.is_valid(core) or len(core) >= 8 and w.conf >= 97))
+
+
+def _vl_corrected(lines, old):
+    """The reading of GLM-OCR (lines) with unknown words replaced by similar known ones that the program has read at about the same place (words old, in
+    reading order): "Rechttek" -> "Rechteck". Right 14 times and never wrong on 60 development pages. Not for Qwen: its unknown words are mostly right."""
+    known = [(k / len(old), core) for k, w in enumerate(old) if w.conf >= 80 and len(core := lexicon.core_of(w.text)) >= 4 and core.isalpha() and lexicon.in_dictionary(core)]
+    n, there, k, out = sum(len(z.split()) for z in lines), {old_script.plain(t) for z in lines for t in z.split()}, 0, []
+    for z in lines:
+        new = []
+        for t in z.split():
+            core, k = lexicon.core_of(t), k + 1
+            if len(core) >= 4 and _vl_wordlike(t) and not lexicon.is_valid(t):
+                like = [(difflib.SequenceMatcher(None, core.lower(), c.lower()).ratio() - 0.3 * abs(at - (k - 1) / n), c) for at, c in known
+                        if abs(len(c) - len(core)) <= 2 and old_script.plain(c) not in there]
+                if like and max(like)[0] >= VL_LIKE:
+                    t = t.replace(core, max(like)[1])
+                    there.add(old_script.plain(t))
+            new.append(t)
+        out.append(" ".join(new))
+    return out
+
+
+def _vl_trusted(sure, old, new, same):
+    """Does the reading of a block count because the model is sure of it, although it has not clearly less nonsense (_vl_replaces) and the page does not look like
+    handwriting? sure: 0 to 1; same: [did Tesseract and PaddleOCR read this word the same?, …]. That is neat handwriting: the program reads a good half of it, and many
+    of its mistakes are valid words. Or the program has found only a few words of the block."""
+    if _vl_sufficient(old, new) and len(same) >= VL_BY_HAND_MIN and any(sure >= p and sum(same) < agreed * len(same) for p, agreed in VL_SURE):
+        return True
+    old, new = _vl_join(old), _vl_join(new)
+    return (sure >= VL_MORE[0] and sum(map(lexicon.is_valid, new)) >= VL_MORE[1] * sum(map(lexicon.is_valid, old)) + VL_MORE[2]
+            and _vl_nonsense(new) <= VL_MORE[3] * sum(map(_vl_wordlike, new)))
+
+
 def _vl_old_lines(inside):
     """Words of the program in a block [(word, box)] -> old lines [[middle, [(word, box), …]], …] (by their middle)"""
     height = sorted(b.height for _, b in inside)[len(inside) // 2] if inside else 0
@@ -3262,13 +3430,17 @@ def _vl_insert(words, weights, vl):
         old = _vl_old(words, rect, to_display)                # (as in _vl_read when choosing the blocks)
         new = [t for z in lines for t in z.split()]
         plan.append((i, lines, rect, kind[0] if kind else "", old, new, _vl_replaces(old, new)))
-    handwriting = any(p[6] for p in plan) or any(page)   # (page: judgement of _vl_read about the whole page)
+    handwriting = any(p[6] for p in plan) or any(page[:1])   # (page: judgement of _vl_read about the whole page, and the blocks that count anyway)
+    trusted = page[1] if len(page) > 1 else ()
     out = list(words)
     for i, lines, rect, kind, old, new, yes in plan:
-        if not yes and not (handwriting and (_vl_nonsense(_vl_join(new)) <= _vl_nonsense(_vl_join(old)) if kind in VL_FORMULA
+        if not yes and tuple(rect) not in trusted and not (handwriting and (_vl_nonsense(_vl_join(new)) <= _vl_nonsense(_vl_join(old)) if kind in VL_FORMULA
                                             else VL_PAGE_RULE and _vl_sufficient(old, new))):
             continue
         inside = im_block(out, rect)
+        if kind in VL_FORMULA:                          # typed words between formulas, which the model likes to leave out, stay where they are
+            there = old_script.plain(" ".join(lines))
+            inside = [(w, b) for w, b in inside if old_script.plain(w.text) in there or not _typed(w)]
         old_lines = _vl_old_lines(inside)
         gone = {id(w) for w, _ in inside}
         order = min((w.order for w, _ in inside if w.order is not None), default=None)
@@ -3558,9 +3730,12 @@ def _ocr_upright(gray, scale, mask, pool, threads, fast=False, report=None, imag
     deadline = time.monotonic() + STAGE2_PAGE_DEADLINE   # common deadline of all additional readings of the page
     fraktur = turned = False                            # Fraktur page? (reported by the same OSD as the orientation)
     reported = False                                    # has the OSD itself reported Fraktur?
-    if suspicious(words1):
+    old_print = bool(FRAKTUR_LANG) and fraktur_mode == "auto" and maybe_blackletter(words1)
+    if suspicious(words1) or old_print:
         report("s1", 0.0, T("checking the orientation"))
         turn, script, script_conf = detect_orientation(gray, pimg.scale, threads, deadline, sure=True)
+        if old_print and not suspicious(words1):
+            turn = 0                                    # (it lies right: only the script is in question)
         if turn is None and gray.size <= ORIENTATION_MAX_PT2 * pimg.scale ** 2:      # uncertain, as on forms, tables and pages with little text
             turn = _orientation_by_reading(gray, pimg.scale, threads, pool, [w for w in stage1 if w.var == ORIENTATION_READING] or None, deadline)
         tz = TIMES.since("osd", tz)
@@ -4723,6 +4898,21 @@ def _process_doc(doc, copy, progress, cancel, auto_rotate, fast=False, log=print
     rotations = [0] * n
     for i, page in readers.good_pages(doc):
         rotations[i] = page.rotation
+    # The reader services load their models while the orientation is checked and the first pages are read
+    inventory = readers.ImageInventory(doc) if service is not None else None   # images including the logo of the template
+    image_pages = sum(inventory.own_image_content(p) for _, p in readers.good_pages(doc)) if service is not None else 0
+    if service is not None:
+        service.pages = image_pages
+    vl_on = _vl_on(service, vl)
+    script_on = _script_on(service, script)
+    with_gpu = vl_on and readers.vl_available()       # otherwise only the handwriting is read by a model, on the processor
+    if image_pages:
+        if with_gpu and LINES_GPU:
+            service.lines_on_gpu()
+        if formulas and (with_gpu and FORMULAS_GPU or service.glm_formulas):
+            service.formulas_on_gpu()
+        if vl_on or service.with_handwriting:
+            service.vl_start_ahead()             # (the model almost always reads along on pages with images of their own)
     read_rotation = _reading_rotation(doc, rotations, threads, log)
     state = PageProgress()
     same = SamePages()
@@ -4766,7 +4956,9 @@ def _process_doc(doc, copy, progress, cancel, auto_rotate, fast=False, log=print
             if rot is not None and rot != rotations[i]:
                 copy.xref_set_key(copy.page_xref(i), "Rotate", str(rot))
         total_words += len(words) + len(template)
-    with ThreadPoolExecutor(cpu) as tess_pool, ThreadPoolExecutor(page_workers) as page_pool:
+    # Pages that only wait for the reader services any more (light) do not keep the next ones from being read
+    at_once = page_workers if service is None else WAITING_PAGES * page_workers
+    with ThreadPoolExecutor(cpu) as tess_pool, ThreadPoolExecutor(at_once) as page_pool:
         pending = []                  # (page, job, memory needed)
         # page -> memory it still uses after its main reading (page images) while it waits for the reader services
         # (PageImage.light). Otherwise the peak of the main reading counted until the end of the page: with large pages (photos,
@@ -4776,7 +4968,6 @@ def _process_doc(doc, copy, progress, cancel, auto_rotate, fast=False, log=print
         planned = {}                  # page -> (raster resolution, memory needed), calculated once
         next_page = 0
         render_waits = False          # rendering failed for lack of memory: only again after the next finished page
-        inventory = readers.ImageInventory(doc) if service is not None else None   # images including the logo of the template
         # Slide template (logo, footer as an image): on slides (landscape display) the recognition reads its text anew on every slide; it is
         # unified across all slides (readers.TemplateText), so such slides are only written at the end. With accuracy "Best" the
         # template is also cropped away for PaddleOCR.
@@ -4787,22 +4978,11 @@ def _process_doc(doc, copy, progress, cancel, auto_rotate, fast=False, log=print
         template_text = (readers.TemplateText(templates.text, exact=lambda w: w.var != PADDLE_VAR)
                            if templates.text is not None and any(landscape)
                            and (templates.text < readers.FRAME_WHITE).any() else None)
-        image_pages = sum(inventory.own_image_content(p) for _, p in readers.good_pages(doc)) if service is not None else 0
-        if service is not None:
-            service.pages = image_pages
-        vl_on = _vl_on(service, vl)
-        script_on = _script_on(service, script)
-        with_gpu = vl_on and readers.vl_available()       # otherwise only the handwriting is read by a model, on the processor
-        if with_gpu and LINES_GPU:
-            service.lines_on_gpu()            # starts in the background while the first pages are read
-        if formulas and (with_gpu and FORMULAS_GPU or service.glm_formulas):
-            service.formulas_on_gpu()           # likewise
-        if (vl_on or service is not None and service.with_handwriting) and image_pages:
-            service.vl_start_ahead()             # likewise (the model almost always reads along on pages with images of their own)
 
         def submit_more():
             nonlocal next_page, render_waits
-            while next_page < n and len(pending) < page_workers + 1 and not render_waits:
+            while (next_page < n and len(pending) <= at_once and sum(i not in light for i, _, _ in pending) < page_workers + (service is None)
+                   and not render_waits):
                 try:
                     page = doc[next_page]
                     page.set_rotation(0)

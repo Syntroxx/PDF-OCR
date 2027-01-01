@@ -8,7 +8,8 @@
 
 paddleocr and formulas are chosen in the installer (installer.iss) or later in the settings (pdf_ocr.py); the portable ZIP contains them.
 The program itself always downloads vl, hw and kurrent. Without a window:  PDF-OCR.exe --download paddleocr formulas vl
-If a new version of the program brings a better model for hw, it is offered for download; the old one works until then (outdated).
+If a new version of the program brings a better model for hw or the faster runtime for paddleocr, it is offered for download; the old one works until then
+(outdated).
 
 Where from: paddleocr and formulas as a ZIP from a GitHub release, with address, size and SHA-256 in modules.json (written by build_portable.py).
 vl: the packages in exactly the versions from gpu_requirements.txt (pypi.org, paddlepaddle.org.cn); the models and llama.cpp with a fixed size
@@ -43,6 +44,7 @@ GPU, GPU_NEW = HERE / "paddle_gpu", HERE / "paddle_gpu.neu"
 REMOVED = HERE / "entfernt"                            # modules moved here until they are deleted
 HANDWRITING, HANDWRITING_NEW = HERE / "handschrift", HERE / "handschrift.neu"
 KURRENT, KURRENT_NEW = HERE / "kurrent", HERE / "kurrent.neu"
+ONNX, ONNX_NEW = HERE / "paddle" / "onnx", HERE / "paddle" / "onnx.neu"       # belongs to paddleocr
 NAMES = {"paddleocr": "PaddleOCR", "formulas": "Recognize formulas", "vl": "Handwriting (graphics card)", "hw": "Recognize handwriting",      # vl: Qwen, hw: GLM-OCR
          "kurrent": "Old German handwriting"}
 OLD_NAMES = {"folien": "paddleocr", "formeln": "formulas", "hs": "hw"}              # up to version 2.6; still valid without a window
@@ -73,6 +75,18 @@ KURRENT_FILES = [
     (TRANSCRIBER + "NOTICE", 10061, "50e3c42fb1a429ca1646c555da58dad9c229fcef9b0d8183f7d6524be1260bb3"),        # who made it, and from what
     (TRANSCRIBER + "mmproj-q8_0.gguf", 449453632, "0dc5c0685d72dfd7b3d56425ff6ed9f3e5dd7a90984e230e4189e04fb11d9f86"),
     (TRANSCRIBER + "text-q8_0.gguf", 639445056, "14c00ac4a776014e2c5bd5422765087405bfde242d4e4c81e7f43a700f497a6a"),
+]
+# PaddleOCR in the format of ONNX Runtime: with DirectML it calculates on any graphics unit (readers.onnx). Part of the module paddleocr since version 2.12
+PADDLE_ONNX = "https://huggingface.co/PaddlePaddle/{}_onnx/resolve/{}/inference."      # Apache-2.0
+ONNX_FILES = [
+    ("https://files.pythonhosted.org/packages/88/ea/33814eb0ec96775eda4c1d30b0d86e91d7d2cd0d84c66d3915aef0e06fa3/onnxruntime_directml-1.24.4-cp312-cp312-win_amd64.whl",
+     25111930, "f2ecb68b7b7b259d2ef3112ae760149f9b5a1e7c0fbb73d539da6250a648a614"),                                                                      # MIT
+    (PADDLE_ONNX.format("PP-OCRv6_medium_det", "61323801669c338b7891481ec7bac61ce31b576a") + "yml", 886, "7298d5ead546584af2504d03355f881ac7a7bc0eb1e282d3e159277c1d0af871"),
+    (PADDLE_ONNX.format("PP-OCRv6_medium_det", "61323801669c338b7891481ec7bac61ce31b576a") + "onnx", 62032837, "eb13b44b25bb36f89528b68720af8a61d9cf381176107f465db1757b65d086e1"),
+    (PADDLE_ONNX.format("PP-OCRv6_medium_rec", "50c7eacafc52fa7bcf4194e8cd08e46f8558504b") + "yml", 150580, "991b700facf5b50a7de193468207d5f4255b538dde0d312ae3b7c7a9b6873129"),
+    (PADDLE_ONNX.format("PP-OCRv6_medium_rec", "50c7eacafc52fa7bcf4194e8cd08e46f8558504b") + "onnx", 76554979, "9c09abf0957f7968c7586464b7397b84ad2387a0497a351af40e9acc71b673ba"),
+    (PADDLE_ONNX.format("PP-DocLayout_plus-L", "feb74619326f634e0e883218598096a3733ad9f7") + "yml", 1838, "d60f782a16f96afb27e8280399899a94c3e9ffc694ffb2f913ea00af1c522f1e"),
+    (PADDLE_ONNX.format("PP-DocLayout_plus-L", "feb74619326f634e0e883218598096a3733ad9f7") + "onnx", 129736329, "77afb2caa74dd13240d087d2eced91d7fcd2caebd16006a0a66162fc8707ff0e"),
 ]
 # Only what llama-server needs, not the other programs in the ZIP
 QWEN_NEEDS = ("llama-server.exe", "llama-server-impl.dll", "llama-common.dll", "llama.dll", "mtmd.dll", "libomp.dll", "ggml", "cublas",
@@ -154,22 +168,25 @@ def download_size(name):
         return int(PACKAGES + sum(g for _, g, _ in QWEN_FILES))
     if name in ("hw", "kurrent"):
         return sum(g for _, g, _ in _local(name)[0])
-    return catalog().get(name, {}).get("size", 0)
+    return catalog().get(name, {}).get("size", 0) + (sum(g for _, g, _ in ONNX_FILES) if name == "paddleocr" else 0)
 
 
 def _place(folder, url):
     """Where a downloaded file is in the folder of a model"""
-    return folder / ("layout" if url.startswith(LAYOUT) else "") / _file_name(url)
+    part = "layout" if url.startswith(LAYOUT) else url.split("/")[4].removesuffix("_onnx") if "_onnx/resolve/" in url else ""
+    return folder / part / _file_name(url)
 
 
 def _local(name):
-    """(files, folder, folder during setup) of a module that llama.cpp runs on any computer: hw or kurrent"""
-    return (HW_FILES, HANDWRITING, HANDWRITING_NEW) if name == "hw" else (KURRENT_FILES, KURRENT, KURRENT_NEW)
+    """(files, folder, folder during setup) of a module that consists of single files: hw, kurrent, and what paddleocr has besides its ZIP"""
+    return {"hw": (HW_FILES, HANDWRITING, HANDWRITING_NEW), "kurrent": (KURRENT_FILES, KURRENT, KURRENT_NEW), "paddleocr": (ONNX_FILES, ONNX, ONNX_NEW)}[name]
 
 
 def _installed(folder, url, size):
-    """Does the installed module have this file, or, for a ZIP, what was unpacked from it?"""
+    """Does the installed module have this file, or, for an archive, what was unpacked from it?"""
     p = _place(folder, url)
+    if p.suffix == ".whl":
+        return (folder / ("-".join(p.name.split("-")[:2]) + ".dist-info")).is_dir()
     return p.with_name("llama-server.exe").is_file() if p.suffix == ".zip" else p.is_file() and p.stat().st_size == size
 
 
@@ -180,13 +197,13 @@ def _new_files(name):
 
 
 def newest(name):
-    """Name of the model that hw gets now"""
-    return _file_name(HW_FILES[-1][0]) if name == "hw" else ""
+    """Name of the model that hw gets now, or of the runtime that paddleocr gets"""
+    return _file_name((HW_FILES[-1] if name == "hw" else ONNX_FILES[0])[0])
 
 
 def outdated(name):
-    """Is there a newer model for the installed module? The program also works with the old one."""
-    return name in ("hw", "kurrent") and _local(name)[1].is_dir() and bool(_new_files(name))
+    """Is there something newer for the installed module? The program also works with the old one."""
+    return (bundled() if name == "paddleocr" else name in ("hw", "kurrent") and _local(name)[1].is_dir()) and bool(_new_files(name))
 
 
 def missing_bytes(name):
@@ -195,7 +212,7 @@ def missing_bytes(name):
         if name == "vl":
             q = (GPU if GPU.is_dir() else GPU_NEW) / "qwen.neu"
             return download_size(name) - sum(p.stat().st_size for p in q.glob("*") if p.suffix in (".teil", ".gguf"))
-        if name in ("hw", "kurrent"):
+        if name in ("hw", "kurrent") or name == "paddleocr" and bundled():
             files = [(_place(_local(name)[2], url), size) for url, size, _ in _new_files(name)]
             return sum(size - sum(q.stat().st_size for q in (p, p.with_name(p.name + ".teil")) if q.is_file()) for p, size in files)
         return download_size(name) - (DOWNLOADS / f"{name}.zip.teil").stat().st_size
@@ -460,6 +477,11 @@ def _download_model(files, new, notify, cancelled):
         marker = new / (name + ".entpackt")
         if not marker.exists():
             fetch(url, _place(new, url), download_size, sha, lambda b, done=done: notify(done + b), cancelled)
+            if name.endswith(".whl"):                            # a Python package: its folder lies on the search path of the reader services
+                with zipfile.ZipFile(new / name) as z:
+                    z.extractall(new)
+                (new / name).unlink()
+                marker.touch()
             if name.endswith(".zip"):
                 with zipfile.ZipFile(new / name) as z:
                     for i in z.infolist():
@@ -475,7 +497,8 @@ def _download_model(files, new, notify, cancelled):
 
 
 def _download_local(name, notify, cancelled):
-    """hw and kurrent: llama.cpp and the model (hw also needs a layout model), then a trial. It also decides whether the graphics unit reads (geraet.json).
+    """hw and kurrent: llama.cpp and the model (hw also needs a layout model); paddleocr: ONNX Runtime and the models for it. Then a trial, it also decides
+    whether the graphics unit reads (geraet.json).
     If there is a newer model for an installed module, only that is downloaded; the old one reads until the new one has passed the trial."""
     every, folder, new_folder = _local(name)
     files = _new_files(name)
@@ -514,9 +537,9 @@ def _download_local(name, notify, cancelled):
 
 def _trial(name, folder, cancelled):
     """Read a sample with the new module -> None, or why it did not work"""
-    if name == "kurrent":
+    if name in ("kurrent", "paddleocr"):
         try:
-            readers.OldScriptService.trial(folder, cancelled)
+            (readers.OldScriptService if name == "kurrent" else readers.PaddleService).trial(folder, cancelled)
         except (OSError, RuntimeError, StopIteration) as e:
             return str(e)
         if cancelled():
@@ -573,8 +596,15 @@ def download(name, notify, cancelled=lambda: False):
     try:
         if name == "vl":
             _download_gpu(notify, cancelled)
-        elif name in ("hw", "kurrent"):
+        elif name in ("hw", "kurrent") or name == "paddleocr" and bundled():
             _download_local(name, notify, cancelled)
+        elif name == "paddleocr":
+            part = catalog()[name]["size"] / download_size(name)
+            _download_zip(name, lambda text, share: notify(text, part * share), cancelled)
+            try:
+                _download_local(name, lambda text, share: notify(text, part + (1 - part) * share), cancelled)
+            except (Failure, OSError, zipfile.BadZipFile):
+                pass                                            # it reads, only slower; the settings offer the rest (outdated)
         else:
             _download_zip(name, notify, cancelled)
     except (OSError, zipfile.BadZipFile) as e:

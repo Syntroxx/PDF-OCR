@@ -12,6 +12,7 @@ In two steps (the program only needs the blocks it might replace, which on print
            after that n is forgotten, even with an empty list. The model reads each block on its own (batch size 1):
            a block is read exactly as it is within the whole page.
 Before the first request, the service reports {"ready": true}. Output of the libraries goes to stderr.
+A request with "to": n gets an answer with "to": n. Qwen reads the blocks of several requests at the same time, so the answers may come in another order.
 A request "read" with "more": true keeps n: other blocks of the same page may follow. With "table": true the blocks are tables:
 Qwen writes one line per table row, with the cells separated by |.
 With --qwen SERVER MODEL VISION_PART, Qwen3.5-9B reads the blocks (llama-server of llama.cpp with two GGUF files) instead of
@@ -25,6 +26,7 @@ import copy
 import json
 import os
 import sys
+import threading
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))     # for transcriber.py (-I leaves out the folder of the script)
 
@@ -38,9 +40,38 @@ if not models.isascii() and os.path.isdir(models):
     os.environ["PADDLE_PDX_CACHE_HOME"] = "."
 
 
+writing = threading.Lock()
+
+
 def send(obj):
-    proto.write(json.dumps(obj, ensure_ascii=False) + "\n")
-    proto.flush()
+    with writing:
+        proto.write(json.dumps(obj, ensure_ascii=False) + "\n")
+        proto.flush()
+
+
+def answer(number, action):
+    """Send the result of action() with the number of its request: the model in llama-server works on several requests at the same time"""
+    try:
+        result = action()
+    except Exception as e:                                      # noqa: BLE001
+        result = {"error": f"{type(e).__name__}: {e}"[:500]}
+    send({**result, **number})
+
+
+def serve(work):
+    """Carry out the requests from stdin. work(request) -> answer, or a function that produces it next to the other requests"""
+    for line in sys.stdin:
+        number = {}
+        try:
+            request = json.loads(line)
+            number = {"to": request["to"]} if "to" in request else {}
+            result = work(request)
+            if callable(result):
+                threading.Thread(target=answer, args=(number, result), daemon=True).start()
+            else:
+                send({**result, **number})
+        except Exception as e:                                  # noqa: BLE001
+            send({"error": f"{type(e).__name__}: {e}"[:500], **number})
 
 
 STATE = {"mode": None, "layout": None, "boxes": ()}  # step of the current request (requests come one after the other)
@@ -58,14 +89,19 @@ def _same(a, b):
 QWEN = dict(task="Schreibe den Text in diesem Bild (Handschrift oder Druck, meist Deutsch) genau so ab, wie er dasteht. Behalte die "
                     "Zeilenumbrüche des Bilds. Nichts übersetzen, verbessern, erklären oder ergänzen. Formeln in LaTeX zwischen "
                     "$-Zeichen. Gib nur die Abschrift aus.",
-            context=2048, image_max=1024, tile=1024, time_limit=120, options=["-t", "2", "-fa", "off"])
+            context=2048, image_max=1024, tile=1024, time_limit=300, options=["-t", "2", "-fa", "off"])
 QWEN_TABLE = ("Schreibe den Inhalt dieser Tabelle (Handschrift oder Druck, meist Deutsch) genau so ab, wie er dasteht: jede Tabellenzeile in eine Zeile, "
                 "die Zellen durch | getrennt. Leere Zellen bleiben leer. Nichts übersetzen, verbessern, erklären oder ergänzen. Gib nur die Abschrift aus.")
+# English pages: with the German instructions it translated a printed paragraph into German once in 12 pages, although they forbid it
+QWEN_ENGLISH = ("Transcribe the text in this image (handwriting or print, mostly English) exactly as it stands. Keep the line breaks of the image. Do not translate, "
+                "correct, explain or add anything. Formulas in LaTeX between $ signs. Output only the transcription.")
+QWEN_TABLE_ENGLISH = ("Transcribe the content of this table (handwriting or print, mostly English) exactly as it stands: every table row on a line of its own, the cells "
+                      "separated by |. Empty cells stay empty. Do not translate, correct, explain or add anything. Output only the transcription.")
 qwen = None
 if "--qwen" in sys.argv[1:]:
     try:                                                # start right away: it loads while PaddlePaddle starts
-        from transcriber import Transcriber
-        qwen = Transcriber(*sys.argv[sys.argv.index("--qwen") + 1:][:3], **QWEN)
+        from transcriber import SLOTS, Transcriber
+        qwen = Transcriber(*sys.argv[sys.argv.index("--qwen") + 1:][:3], slots=SLOTS, **QWEN)
     except Exception as e:                              # noqa: BLE001
         send({"error": f"Qwen: {e}"})
         sys.exit(1)
@@ -73,6 +109,7 @@ if "--qwen" in sys.argv[1:]:
 try:
     import cv2
     import numpy as np
+    import paddle
     from paddleocr import PaddleOCRVL
     from paddlex.inference.pipelines.paddleocr_vl import pipeline as _pipeline
 
@@ -143,7 +180,8 @@ except Exception as e:                                  # noqa: BLE001
     sys.exit(1)
 def blocks_of(image):
     blocks = []
-    for res in vl.predict(image):
+    # Without its queues in the layout step: there is only one page, and its threads would wait for each other for half a second (0.12 instead of 0.62 s, same blocks)
+    for res in vl.predict(image, use_queues=False if STATE["mode"] == "layout" else None):
         j = res.json
         r = j.get("res", j) if isinstance(j, dict) else {}
         for b in r.get("parsing_res_list", []):
@@ -159,6 +197,7 @@ def layout_of(image):
         return [b[:2] for b in blocks_of(image)], STATE["layout"]
     finally:
         STATE.update(mode=None, layout=None)
+        paddle.device.cuda.empty_cache()                # Qwen and the other models need the memory of the graphics card more
 
 
 if "--probe" in sys.argv[1:]:
@@ -183,41 +222,42 @@ send({"ready": True, "server": qwen.proc.pid} if qwen is not None else {"ready":
 
 remembered = collections.OrderedDict()                     # id -> (image, blocks, layout) between the two steps
 latest_id = 0
-for line in sys.stdin:
-    try:
-        request = json.loads(line)
-        if "certain" in request:                        # how sure is Qwen of the first words of this block? (is this a script it can read?)
-            image, (x0, y0, x1, y1) = remembered[request["certain"]][0], [max(0, round(v)) for v in request["box"]]
-            text, sure, tokens, _ = qwen.certain(image[y0:y1, x0:x1]) if qwen is not None else ("", 0.0, 0, False)
-            send({"certain": sure, "tokens": tokens, "text": text})
-            continue
-        if "read" in request:
-            nr = request["read"]
-            image, all_blocks, layout = remembered[nr] if request.get("more") else remembered.pop(nr)
-            boxes, blocks = request.get("boxes") or [], []
-            if boxes and qwen is not None:
-                blocks = qwen.transcribe(image, [b for b in all_blocks if any(_same(b[1], x) for x in boxes)], QWEN_TABLE if request.get("table") else None,
-                                         bool(request.get("sure")))
-            elif boxes:
-                STATE.update(mode="read", layout=layout, boxes=boxes)
-                try:
-                    blocks = [b for b in blocks_of(image) if any(_same(b[1], x) for x in boxes)]
-                finally:
-                    STATE.update(mode=None, layout=None, boxes=())
-            send({"blocks": blocks})
-            continue
-        with open(request.get("layout") or request["image"], "rb") as f:   # (paths with umlauts: cv2.imread fails
-            image = cv2.imdecode(np.frombuffer(f.read(), np.uint8), cv2.IMREAD_COLOR)   # there on Windows)
-        if "layout" not in request:
-            send({"blocks": qwen.transcribe(image, layout_of(image)[0]) if qwen is not None else blocks_of(image)})
-            continue
-        blocks, layout = layout_of(image)
-        latest_id += 1
-        remembered[latest_id] = (image, blocks, layout)
-        while len(remembered) > REMEMBERED_MAX:
-            remembered.popitem(last=False)
-        send({"id": latest_id, "blocks": blocks})
-    except Exception as e:                              # noqa: BLE001
-        send({"error": f"{type(e).__name__}: {e}"[:500]})
+
+
+def work(request):
+    global latest_id
+    if "certain" in request:                            # how sure is Qwen of the first words of this block? (is this a script it can read?)
+        image, (x0, y0, x1, y1) = remembered[request["certain"]][0], [max(0, round(v)) for v in request["box"]]
+        if qwen is None:
+            return {"certain": 0.0, "tokens": 0, "text": ""}
+        return lambda: dict(zip(("text", "certain", "tokens"), qwen.certain(image[y0:y1, x0:x1])))
+    if "read" in request:
+        nr = request["read"]
+        image, all_blocks, layout = remembered[nr] if request.get("more") else remembered.pop(nr)
+        boxes, blocks = request.get("boxes") or [], []
+        if boxes and qwen is not None:
+            wanted = [b for b in all_blocks if any(_same(b[1], x) for x in boxes)] + [["text", x] for x in boxes if not any(_same(b[1], x) for b in all_blocks)]
+            table, usual = (QWEN_TABLE_ENGLISH, QWEN_ENGLISH) if request.get("english") else (QWEN_TABLE, None)
+            return lambda: {"blocks": qwen.transcribe(image, wanted, table if request.get("table") else usual, bool(request.get("sure")))}
+        if boxes:
+            STATE.update(mode="read", layout=layout, boxes=boxes)
+            try:
+                blocks = [b for b in blocks_of(image) if any(_same(b[1], x) for x in boxes)]
+            finally:
+                STATE.update(mode=None, layout=None, boxes=())
+        return {"blocks": blocks}
+    with open(request.get("layout") or request["image"], "rb") as f:       # (paths with umlauts: cv2.imread fails
+        image = cv2.imdecode(np.frombuffer(f.read(), np.uint8), cv2.IMREAD_COLOR)       # there on Windows)
+    if "layout" not in request:
+        return {"blocks": qwen.transcribe(image, layout_of(image)[0]) if qwen is not None else blocks_of(image)}
+    blocks, layout = layout_of(image)
+    latest_id += 1
+    remembered[latest_id] = (image, blocks, layout)
+    while len(remembered) > REMEMBERED_MAX:
+        remembered.popitem(last=False)
+    return {"id": latest_id, "blocks": blocks}
+
+
+serve(work)
 if qwen is not None:
     qwen.close()

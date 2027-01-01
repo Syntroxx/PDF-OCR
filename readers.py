@@ -35,6 +35,7 @@ This way a wrong reading of one engine does not block the right one of the other
 import collections
 import contextlib
 import copy
+import difflib
 import hashlib
 import html
 import json
@@ -1394,6 +1395,20 @@ def paddle_python():
     return next((c for c in candidates if c.is_file()), None)
 
 
+ONNX_PARTS = ("onnxruntime", "PP-OCRv6_medium_det", "PP-OCRv6_medium_rec", "PP-DocLayout_plus-L")
+
+
+def onnx():
+    """[folder, device] if the models of PaddleOCR are there for ONNX Runtime ("onnx" in the folder "paddle", modules.py) and the trial during setup has
+    chosen what they calculate on (geraet.json: "dml", the graphics unit through DirectML, or "cpu"), otherwise []"""
+    folder = Path(os.environ.get("PDF_OCR_ONNX") or HERE / "paddle" / "onnx")
+    try:
+        device = json.loads((folder / "geraet.json").read_text(encoding="utf-8"))["geraet"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return [str(folder), device] if device in ("dml", "cpu") and all((folder / p).is_dir() for p in ONNX_PARTS) else []
+
+
 def _reader_script():
     for c in (HERE / "paddle_reader.py", HERE / "source" / "paddle_reader.py"):
         if c.is_file():
@@ -1505,6 +1520,18 @@ def _nvidia_memory():
     return out
 
 
+QWEN_MEMORY = 8 * 2 ** 30        # graphics memory of Qwen with four blocks at the same time
+
+
+def graphics_free():
+    """Free memory of the NVIDIA graphics card in bytes (of the one with the most), or None"""
+    try:
+        r = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=10, creationflags=NO_WINDOW)
+        return max(int(z) for z in r.stdout.split()) * 2 ** 20
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
 def _models():
     """Folder with bundled PaddleOCR models, or None: "modelle" next to the python.exe of the PaddleOCR environment, laid out
     like the PaddleX cache in the user profile (official_models\\<model>). This is how build_portable.py bundles them."""
@@ -1595,9 +1622,37 @@ class PaddleService:
         self.pages = 0
         self.started_ahead = False
         self.threads = _paddle_threads()
+        self.onnx, self.without_onnx, self.tried = [], False, None         # reads with ONNX Runtime ([folder, device], see onnx); that has failed; see trial
         self.formulas_off = False                         # after an error of the formula recognition: only lines from then on
         self.where = "cpu"                                # where the service calculates (for the display)
         self.graphics = None                              # services on the graphics card: shared lock (Readers)
+
+    @classmethod
+    def trial(cls, folder, cancelled=lambda: False):
+        """During setup: read a sample page with ONNX Runtime on the processor and on the graphics unit (DirectML). If the graphics unit reads the same and is
+        clearly faster, it reads from now on. geraet.json: "dml", "cpu", or "" if neither works here; then PaddlePaddle goes on reading"""
+        page = np.full((2339, 1654, 3), 255, np.uint8)
+        for n in range(40):
+            cv2.putText(page, f"Zeile {n + 1}: Der Mieter zahlt {100 + 7 * n},50 Euro im Voraus.", (120, 140 + 52 * n), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (20, 20, 20), 2, cv2.LINE_AA)
+
+        def sample(device):
+            """-> (text of the page, seconds); the text is empty if it does not work"""
+            d = cls(lambda m: None)
+            d.tried = [str(folder), device]
+            try:
+                d.read(page)                                # (the first page takes longer: DirectML compiles its calculation steps)
+                began = time.perf_counter()
+                lines = d.read(page)
+                return "" if d.without_onnx or not lines else "".join(c for z in lines for c in z[0].lower() if c.isalnum()), time.perf_counter() - began
+            finally:
+                d.close()
+        text, seconds = sample("cpu")
+        there, seconds_there = ("", 0.0) if cancelled() else sample("dml")
+        good = [device for device, t in (("dml", there), ("cpu", text)) if "mieterzahlt" in t]
+        if good[:2] == ["dml", "cpu"] and (difflib.SequenceMatcher(None, there, text, False).ratio() < 0.98 or seconds_there > 0.7 * seconds):
+            good = ["cpu"]
+        (Path(folder) / "geraet.json").write_text(json.dumps({"geraet": good[0] if good else ""}), encoding="utf-8")
+        return good[0] if good else ""
 
     def start_ahead(self):
         """Start the reader service in the background right now (only at the first call): its models then load while the
@@ -1621,6 +1676,10 @@ class PaddleService:
             self._start()
             return True
         except (OSError, RuntimeError, ValueError) as e:
+            if self.onnx and self.failures < MAX_FAILURES:
+                self.without_onnx = True                 # then with PaddlePaddle
+                self._stop()
+                return self._ready()
             if self.failures < MAX_FAILURES:            # (otherwise ended by close/cancel: not an error)
                 self.log("  " + T(self.DOES_NOT_START, error=e) + "\n")
             self.failures = MAX_FAILURES
@@ -1644,8 +1703,9 @@ class PaddleService:
         models = _models()
         if models is not None:
             env["PADDLE_PDX_CACHE_HOME"] = str(models)
-        # after a failure without oneDNN to be on the safe side (much slower, but without its calculation kernels)
-        extra = ["native"] if self.failures else []
+        # after a failure without oneDNN to be on the safe side (much slower, but without its calculation kernels), or without ONNX Runtime
+        self.onnx = [] if self.failures or self.without_onnx else self.tried or onnx()
+        extra = ["--onnx", *self.onnx] if self.onnx else ["native"] if self.failures and not self.without_onnx else []
         # -I shields the service from the computer's own Python setup: no PYTHON* variables (a foreign PYTHONPATH or
         # PYTHONHOME), no packages from the user profile (otherwise modelscope also loads a torch installed there with
         # "pip install --user"; tried out: the service then does not start) and not the folder of paddle_reader.py on the
@@ -1683,20 +1743,17 @@ class PaddleService:
     def read(self, rgb, on_begin=None):
         """Page image (RGB, PADDLE_DPI) -> lines of the reader service, or None (PaddleOCR not available, timeout, error,
         cancelled; the page is then taken over without PaddleOCR).
-        on_begin(): is called as soon as it is this page's turn (before that PaddleOCR reads other pages)."""
-        return self._page(rgb, on_begin, "image", "lines")
+        on_begin(where): is called as soon as it is this page's turn (before that PaddleOCR reads other pages)."""
+        lines = self._page(rgb, on_begin)
+        return self._page(rgb, on_begin) if lines == "again" else lines
 
-    def find_lines(self, rgb, on_begin=None):
-        """Like read, but only the first step: the quadrilaterals of the lines (paddle_reader.py find_lines), which are then read
-        on the graphics card (LineServiceGPU.read)."""
-        return self._page(rgb, on_begin, "find_lines", "polys")
-
-    def _page(self, rgb, on_begin, request, answer):
+    def _page(self, rgb, on_begin):
+        """read; "again": ONNX Runtime has failed, from now on PaddlePaddle reads"""
         with self.lock:
             if self.failures >= MAX_FAILURES:
                 return None
             if on_begin:
-                on_begin()
+                on_begin("gpu" if not self.without_onnx and onnx()[1:] == ["dml"] else "cpu")
             self.pages += 1
             path = self.tmp / f"page{self.pages}.png"
             try:
@@ -1710,17 +1767,22 @@ class PaddleService:
                 del png
                 if not self._ready():
                     return None
-                self.proc.stdin.write(json.dumps({request: str(path)}) + "\n")
+                self.proc.stdin.write(json.dumps({"image": str(path)}) + "\n")
                 self.proc.stdin.flush()
                 msg = self._answer(PAGE_TIMEOUT)
                 if msg is None:
                     raise RuntimeError(T("no answer"))
                 if "error" in msg:
                     raise RuntimeError(msg["error"])
-                return msg[answer]
+                return msg["lines"]
             except (OSError, RuntimeError, ValueError, AttributeError, KeyError) as e:
                 if self.failures >= MAX_FAILURES:       # service has been ended (close)
                     return None
+                if self.onnx:
+                    self.without_onnx = True
+                    self._stop()
+                    self.log("  " + T("Note: PaddleOCR failed on the graphics card ({error}), the processor now reads the lines.", error=e) + "\n")
+                    return "again"
                 self.failures += 1
                 self._stop()
                 self.log("  " + T("Note: PaddleOCR failed ({error}), all further pages are read without PaddleOCR." if self.failures >= MAX_FAILURES
@@ -1799,11 +1861,49 @@ class PaddleService:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
 
+class _Answers:
+    """Brings the answers of a reader process to the requests that wait for them, by their number ("to"); answers without a number go to the oldest request,
+    and before the first request to starting (the process is ready, or could not start). None: the process has ended"""
+
+    def __init__(self, proc):
+        self.proc, self.lock, self.waiting, self.starting, self.ended = proc, threading.Lock(), collections.OrderedDict(), queue.SimpleQueue(), False
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def expect(self, number):
+        """-> where the answer to this request will arrive"""
+        place = queue.SimpleQueue()
+        with self.lock:
+            if self.ended:
+                place.put(None)
+            else:
+                self.waiting[number] = place
+        return place
+
+    def _read(self):
+        for line in self.proc.stdout:
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                msg = {"error": line.strip()[:200]}
+            number = msg.pop("to", None)
+            with self.lock:
+                place = self.waiting.pop(number, None) if number is not None else self.waiting.popitem(last=False)[1] if self.waiting else self.starting
+            if place is not None:                      # (nobody waits any more after a timeout)
+                place.put(msg)
+        with self.lock:
+            self.ended, left = True, list(self.waiting.values())
+            self.waiting.clear()
+        for place in (self.starting, *left):
+            place.put(None)
+
+
 class VLService(PaddleService):
     """A PaddleOCR-VL process on the graphics card (vl_reader.py). A page that fails or is not finished in time keeps the
     result without VL; after MAX_FAILURES failures the run continues without VL. If Qwen is set up (qwen), it reads the
-    blocks found by the layout model of PaddleOCR-VL; if it fails, PaddleOCR-VL continues."""
+    blocks found by the layout model of PaddleOCR-VL; if it fails, PaddleOCR-VL continues.
+    Several pages can ask at the same time: Qwen and GLM-OCR read several blocks at once (transcriber.SLOTS), next to PaddleOCR on the graphics card."""
 
+    REFUSED, RECOVERED = 3, 20                           # so many pages in a row that it cannot read count as a failure; after so many answers an earlier one is forgotten
     WHERE, TIME_LIMIT = "gpu", VL_TIMEOUT
     ONE_PAGE_LOST = "Note: The handwriting model failed ({error}), one page is read without it."
     ALL_PAGES_LOST = "Note: The handwriting model failed ({error}), all further pages are read without it."
@@ -1812,6 +1912,8 @@ class VLService(PaddleService):
         super().__init__(log)
         self.reader = "PaddleOCR-VL"                     # who reads the blocks: "Qwen" or "PaddleOCR-VL"
         self.without_qwen = False                          # Qwen has failed in this file
+        self.refused = self.answered = 0                   # pages in a row that the service could not read; answers since the last failure
+        self.replies, self.asked = None, 0                 # answers of the process; number of the last request
         self.server = None                              # process number of llama-server (a process of its own of the service)
 
     def used_memory(self):
@@ -1854,11 +1956,16 @@ class VLService(PaddleService):
         self.loading = True                               # (a page that comes in the meantime reports this: _request)
         try:
             command, env = self._command()
+            if "--qwen" in command and (free := graphics_free()) and free < QWEN_MEMORY:
+                self.log("  " + T("Note: Only {free} GB of the graphics card's memory are free, the handwriting model needs about {gb} GB. It is much slower this way; "
+                                  "closing games, browsers and other programs helps.", free=decimal(free / 2 ** 30), gb=decimal(QWEN_MEMORY / 2 ** 30)) + "\n")
             self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                          env=env, creationflags=NO_WINDOW, text=True, encoding="utf-8")
-            self.answers = queue.Queue()
-            threading.Thread(target=self._read, args=(self.proc, self.answers), daemon=True).start()
-            msg = self._answer(VL_START_TIMEOUT)
+            self.replies = _Answers(self.proc)
+            try:
+                msg = self.replies.starting.get(timeout=VL_START_TIMEOUT)
+            except queue.Empty:
+                msg = None
             if not msg or not msg.get("ready"):
                 raise RuntimeError((msg or {}).get("error", T("no answer")))
             self.server = msg.get("server")
@@ -1879,14 +1986,15 @@ class VLService(PaddleService):
         msg = self._request("layout", rgb, on_begin, on_launch)
         return None if msg is None else ((self.generation, msg["id"]), msg["blocks"])
 
-    def read_blocks(self, number, boxes, on_begin=None, more=False, table=False, sure=False):
+    def read_blocks(self, number, boxes, on_begin=None, more=False, table=False, sure=False, english=False):
         """Second step: read only the blocks with these boxes (as returned by layout) -> [[kind, box, text], …] or None.
         Also call it without boxes; the service then just forgets the page. more: it keeps the page, further blocks of it
         will follow. table: the blocks are tables. sure: a fourth value says how sure the model is of the text, 0 to 1 (not with PaddleOCR-VL).
+        english: the page is in English (Qwen gets its instructions in the language of the page).
         If the process has been restarted in the meantime (after an error on another page), it
         does not know the layout any more: None, without counting as an error of its own."""
         generation, nr = number
-        message = dict(read=nr, boxes=boxes, more=more, **({"table": True} if table else {}), **({"sure": True} if sure else {}))
+        message = dict(read=nr, boxes=boxes, more=more, **({"table": True} if table else {}), **({"sure": True} if sure else {}), **({"english": True} if english else {}))
         return (self._request("read", None, on_begin if boxes else None, None, message, generation)
                 or {}).get("blocks")
 
@@ -1905,20 +2013,20 @@ class VLService(PaddleService):
         kind "image"/"layout": the page image goes along as a PNG; "read": message, only to the process of the generation."""
         if on_launch and rgb is not None and getattr(self, "loading", False):
             on_launch()                                   # the advance start (start_ahead) is still loading the model: it waits for that
-        with self.lock:
-            if self.failures >= MAX_FAILURES:
-                return None
-            if rgb is None and (generation != getattr(self, "generation", 0) or self.proc is None
-                                or self.proc.poll() is not None):
-                return None                             # restarted or ended: the layout is no longer there
-            path = None
-            try:
+        path = proc = None
+        try:
+            if rgb is not None:
+                ok, png = cv2.imencode(".png", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+                if not ok:
+                    raise ValueError(T("the page image could not be encoded as PNG"))
+            with self.lock:
+                if self.failures >= MAX_FAILURES:
+                    return None
+                if rgb is None and (generation != getattr(self, "generation", 0) or self.proc is None or self.proc.poll() is not None):
+                    return None                         # restarted or ended: the layout is no longer there
                 if rgb is not None:
                     self.pages += 1
                     path = self.tmp / f"vl{self.pages}.png"
-                    ok, png = cv2.imencode(".png", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
-                    if not ok:
-                        raise ValueError(T("the page image could not be encoded as PNG"))
                     path.write_bytes(png.tobytes())
                     del png
                     message = {kind: str(path)}
@@ -1926,28 +2034,55 @@ class VLService(PaddleService):
                         on_launch()
                     if not self._ready():
                         return None
-                with self.graphics or contextlib.nullcontext():
-                    if on_begin:
-                        on_begin()
-                    self.proc.stdin.write(json.dumps(message) + "\n")
-                    self.proc.stdin.flush()
-                    msg = self._answer(self.TIME_LIMIT)
-                if msg is None:
-                    raise RuntimeError(T("no answer"))
-                if "error" in msg:
+                proc = self.proc
+            # PaddlePaddle takes turns with the other services on the graphics card, llama-server reads next to them
+            alone = kind not in ("read", "certain") or self.reader == "PaddleOCR-VL"
+            with (self.graphics if alone else None) or contextlib.nullcontext():
+                if on_begin:
+                    on_begin()
+                with self.lock:
+                    if self.proc is not proc:             # ended because of another page
+                        raise RuntimeError(T("no answer"))
+                    self.asked += 1
+                    place = self.replies.expect(self.asked)
+                    proc.stdin.write(json.dumps({**message, "to": self.asked}) + "\n")
+                    proc.stdin.flush()
+                try:
+                    msg = place.get(timeout=self.TIME_LIMIT)
+                except queue.Empty:
+                    msg = None
+            if msg is None:
+                raise RuntimeError(T("no answer"))
+            with self.lock:
+                if "error" not in msg:
+                    self.refused, self.answered = 0, self.answered + 1
+                    if self.answered >= self.RECOVERED and self.failures < MAX_FAILURES:
+                        self.failures = 0
+                    return msg
+                self.refused += 1
+                if self.refused >= self.REFUSED:
                     raise RuntimeError(msg["error"])
-                return msg
-            except (OSError, RuntimeError, ValueError, AttributeError) as e:
-                if self.failures >= MAX_FAILURES:
-                    return None
-                self.failures += 1
-                self._stop()
-                self.log("  " + T(self.ALL_PAGES_LOST if self.failures >= MAX_FAILURES else self.ONE_PAGE_LOST, error=e) + "\n")
-                self.without_qwen = True
+                if self.failures < MAX_FAILURES:        # the service is alive: only this page is lost, not the others that are waiting for it
+                    self.log("  " + T(self.ONE_PAGE_LOST, error=msg["error"]) + "\n")
                 return None
-            finally:
-                if path is not None:
-                    path.unlink(missing_ok=True)
+        except (OSError, RuntimeError, ValueError, AttributeError) as e:
+            self._failed(e, proc)
+            return None
+        finally:
+            if path is not None:
+                path.unlink(missing_ok=True)
+
+    def _failed(self, error, proc):
+        """A page has got no answer from this process. If several were waiting for it, all of them are lost, but it only counts as one failure"""
+        with self.lock:
+            if self.failures >= MAX_FAILURES:
+                return
+            if proc is None or self.proc is proc:
+                self.failures += 1
+                self.refused = self.answered = 0
+                self._stop()
+                self.without_qwen = has_paddle_vl()     # (without PaddleOCR-VL, Qwen starts once more)
+            self.log("  " + T(self.ALL_PAGES_LOST if self.failures >= MAX_FAILURES else self.ONE_PAGE_LOST, error=error) + "\n")
 
     def formulas(self, rgb, on_begin=None):
         return None
@@ -1965,7 +2100,7 @@ class HandwritingService(VLService):
 
     def _command(self):
         env = dict(os.environ, PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK="True", OMP_WAIT_POLICY="PASSIVE")
-        return [str(paddle_python()), "-I", "-X", "utf8", str(_hw_script()), str(hw_folder()), str(hw_threads())], env
+        return [str(paddle_python()), "-I", "-X", "utf8", str(_hw_script()), str(hw_folder()), str(hw_threads()), *(["--onnx", *onnx()] if onnx() else [])], env
 
     def _ready(self):
         return PaddleService._ready(self)
@@ -2005,6 +2140,7 @@ class OldScriptService:
     PIXELS = 1540                                       # longest side of the image, as in its training
     ANSWER = dict(repeat_penalty=1.1, repeat_last_n=20)      # as its makers use it with llama.cpp
     LONGEST, SAMPLE = 4096, 64                          # tokens of a whole page (the user's guide of the model) and of a sample
+    IMAGE = 3072                                        # tokens of the largest image (1540 x 1540 pixels: 3025); room for more costs memory
     ERRORS = OSError, RuntimeError, ValueError, StopIteration, AttributeError, TypeError
     loading = False
 
@@ -2019,16 +2155,18 @@ class OldScriptService:
         except (OSError, ValueError, KeyError, TypeError):
             return ""
 
-    @staticmethod
-    def start(folder, device, fallback=True):
+    @classmethod
+    def start(cls, folder, device, fallback=True):
         """llama-server with the model from folder on this device ("" for the processor)"""
         from transcriber import VULKAN, Transcriber
         processor = dict(options=["-t", str(_paddle_threads()), "-fa", "on", "-ngl", "0", "--device", "none", "--no-mmproj-offload"], environment={}, time_limit=1800)
-        graphics = dict(options=["-t", "2", "-fa", "on", "-ngl", "99", "--device", device],
-                        environment=VULKAN, time_limit=300, fallback=processor if fallback else None)
+        # next to Qwen graphics memory is scarce: with a smaller memory for its context (q8_0) it takes 2.5 instead of 2.9 GB and reads the same, and after a while
+        # without a page it makes room (it is back in 3 s)
+        graphics = dict(options=["-t", "2", "-fa", "on", "-ngl", "99", "--device", device, *(["-ctk", "q8_0", "-ctv", "q8_0"] if vl_available() else [])],
+                        environment=VULKAN, time_limit=300, fallback=processor if fallback else None, idle=20 if vl_available() else None)
         vision_part = next(folder.glob("mmproj*.gguf"))
         model = next(p for p in sorted(folder.glob("*.gguf")) if p != vision_part)
-        return Transcriber(str(folder / "llama-server.exe"), str(model), str(vision_part), task=None, context=8192, image_max=4096, tile=784, **(graphics if device else processor))
+        return Transcriber(str(folder / "llama-server.exe"), str(model), str(vision_part), task=None, context=8192, image_max=cls.IMAGE, tile=784, **(graphics if device else processor))
 
     @classmethod
     def trial(cls, folder, cancelled=lambda: False):
@@ -2196,13 +2334,10 @@ class FormulaServiceGPU(PaddleService):
 
 
 class LineServiceGPU(FormulaServiceGPU):
-    """PaddleOCR on the graphics card, only reading the lines: paddle_reader.py "gpu-lines" in the environment paddle_gpu with the same
-    models as the processor, calculated without TF32. The service on the processor keeps finding the lines
-    (PaddleService.find_lines): on the graphics card, single lines were placed differently by 1 px, and that
-    changed the reading for the worse in two places (round 2026-12-16). Reading is the expensive part; on scans,
-    the service on the processor was the bottleneck most of the time (busy for 71 % of the run, the pages waited for it). A
-    process of its own: formulas and PaddleOCR-VL calculate as before (with TF32). If it does not start or fails,
-    the processor reads the whole page (Readers.read)."""
+    """PaddleOCR on the graphics card: paddle_reader.py "gpu-lines" in the environment paddle_gpu with the same models as the processor, calculated without
+    TF32. A page takes 0.8 instead of 3 to 15 s, and the processor is free for Tesseract. (Until 2.11 the processor still found the lines, because on the
+    graphics card the edge of single ones is 1 px off.) A process of its own: formulas and PaddleOCR-VL calculate as before (with TF32). If it does not
+    start or fails, the processor reads the page (Readers.read)."""
     MODE, DOES_NOT_START = "gpu-lines", "Note: PaddleOCR does not start on the graphics card ({error}), the processor reads the lines."
 
     def __init__(self, log=print):
@@ -2210,9 +2345,8 @@ class LineServiceGPU(FormulaServiceGPU):
         shutil.rmtree(self.tmp, ignore_errors=True)
         self.tmp = Path(tempfile.mkdtemp(prefix="pdf-ocr-lines-"))
 
-    def read(self, rgb, polys, on_begin=None):
-        """Read the lines polys (quadrilaterals from PaddleService.find_lines on the same image) -> lines as in
-        PaddleService.read; one after the other on the graphics card (lock graphics), on_begin() as soon as it calculates
+    def read(self, rgb, on_begin=None):
+        """Lines as in PaddleService.read; one page after the other on the graphics card (lock graphics), on_begin() as soon as it calculates
         this page. An error turns the service off (None; then the processor reads, also all further pages)."""
         with self.lock:
             if self.failures >= MAX_FAILURES:
@@ -2230,7 +2364,7 @@ class LineServiceGPU(FormulaServiceGPU):
                 with self.graphics or contextlib.nullcontext():
                     if on_begin:
                         on_begin()
-                    self.proc.stdin.write(json.dumps({"image": str(path), "polys": polys}) + "\n")
+                    self.proc.stdin.write(json.dumps({"image": str(path)}) + "\n")
                     self.proc.stdin.flush()
                     msg = self._answer(PAGE_TIMEOUT)
                 if msg is None:
@@ -2278,7 +2412,7 @@ class Readers:
 
     @staticmethod
     def _enough_for_two(free_bytes):
-        return (os.cpu_count() or 4) >= TWO_FROM_CORES and free_bytes >= 2 * PADDLE_RESERVE + TWO_MEMORY
+        return (os.cpu_count() or 4) >= TWO_FROM_CORES and free_bytes >= 2 * PADDLE_RESERVE + TWO_MEMORY and onnx()[1:] != ["dml"]       # (one graphics unit)
 
     def _report(self, msg):
         self.log(msg)                                # (this way the services report to the log of the current file)
@@ -2337,6 +2471,8 @@ class Readers:
 
     def start_ahead(self, pages=0):
         """pages: number of pages that PaddleOCR is expected to read in this file."""
+        if self._lines_there():
+            return                                    # (the services on the processor are only needed if the graphics card fails: read)
         with self.lock:                              # (portrait pages arrive here at the same time via read)
             if self.started:
                 return
@@ -2366,26 +2502,25 @@ class Readers:
             d._stop()
 
     def read(self, rgb, on_begin=None):
-        """Like PaddleService.read, on the next free service. If the graphics card reads along (lines_on_gpu), the service on the
-        processor only finds the lines and is then free for the next page, and the graphics card reads them; if that
-        fails, the processor reads the whole page. on_begin(where): as soon as a service works on the page (without
-        an argument "cpu")."""
-        self.start_ahead(self.pages)                 # portrait: only here it is certain that PaddleOCR is needed
+        """Like PaddleService.read: on the graphics card (lines_on_gpu), otherwise, or if that fails, on the next free service on the processor.
+        on_begin(where): as soon as a service works on the page (without an argument "cpu")."""
         identity = hashlib.blake2b(rgb.tobytes(), digest_size=16).digest(), rgb.shape
-        gpu = self.line_gpu
-        if gpu is not None and gpu.failures < MAX_FAILURES:
-            r = self._on_service(identity, on_begin, lambda d: d.find_lines(rgb))
-            if r is None:
-                return None
-            if r[0] == "read":
-                return r[1]
-            lines = gpu.read(rgb, r[1], on_begin=(lambda: on_begin("gpu")) if on_begin else None)
+        if self._lines_there():
+            with self.lock:
+                if identity in self.read_images:
+                    return self.read_images[identity]
+            lines = self.line_gpu.read(rgb, on_begin=(lambda: on_begin("gpu")) if on_begin else None)
             if lines is not None:
                 with self.lock:
                     self.read_images[identity] = lines
                 return lines
-        r = self._on_service(identity, on_begin, lambda d: d.read(rgb), remember=True)
+        self.start_ahead(self.pages)                 # portrait: only here it is certain that PaddleOCR is needed on the processor
+        r = self._on_service(identity, None, lambda d: d.read(rgb, on_begin), remember=True)
         return None if r is None else r[1]
+
+    def _lines_there(self):
+        """Does the graphics card read the lines?"""
+        return self.line_gpu is not None and self.line_gpu.failures < MAX_FAILURES
 
     def _on_service(self, identity, on_begin, task, remember=False):
         """task(service) on the next free service of the processor; if it fails, the other one takes over. -> ("read", lines) if the
@@ -2471,11 +2606,11 @@ class Readers:
         d = self._vl_service()
         return d.layout(rgb, on_begin=on_begin, on_launch=on_launch) if d is not None else None
 
-    def vl_read(self, number, boxes, on_begin=None, more=False, table=False, sure=False):
+    def vl_read(self, number, boxes, on_begin=None, more=False, table=False, sure=False, english=False):
         """Like VLService.read_blocks (second step, with the same service)."""
         with self.lock:
             d = self.vl_service
-        return d.read_blocks(number, boxes, on_begin=on_begin, more=more, table=table, sure=sure) if d is not None else None
+        return d.read_blocks(number, boxes, on_begin=on_begin, more=more, table=table, sure=sure, english=english) if d is not None else None
 
     def vl_knows(self, number):
         """Like VLService.knows."""
