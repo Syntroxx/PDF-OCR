@@ -343,6 +343,9 @@ DE = {
     "Page {page}: {n} word ({how})": "Seite {page}: {n} Wort ({how})",
     "Page {page}: {n} words ({how})": "Seite {page}: {n} Wörter ({how})",
     "Computing time by stage (parallel pages added up): {times}": "Rechenzeit nach Stufen (parallele Seiten addiert): {times}",
+    "PaddleOCR (graphics unit)": "PaddleOCR (Grafikeinheit)",
+    "Note: The memory was almost full at times ({free} GB free), which slows the computer down; closing other programs helps.":
+        "Hinweis: Der Arbeitsspeicher war zeitweise fast voll (noch {free} GB frei), das bremst den Rechner. Andere Programme zu schließen hilft.",
     "{k} of {n} pages show only real text, there is nothing to recognize": "{k} von {n} Seiten zeigen nur echten Text, dort gibt es nichts zu erkennen",
     "PaddleOCR not needed on {k} of {n} pages (no image with content of its own)":
         "PaddleOCR nicht nötig auf {k} von {n} Seiten (kein Bild mit eigenem Inhalt)",
@@ -411,8 +414,6 @@ DE = {
     "Note: The handwriting model does not start ({error}). Handwriting is read without it.":
         "Hinweis: Das Handschrift-Modell startet nicht ({error}). Handschrift liest das Programm ohne es.",
     "Note: The model for old German handwriting failed ({error}), it is read without it.": "Hinweis: Das Modell für alte deutsche Schrift ist gescheitert ({error}), gelesen wird ohne es.",
-    "Old German handwriting, read by Kurrent Transcriber: page {pages}": "Alte deutsche Schrift, gelesen von Kurrent Transcriber: Seite {pages}",
-    "Old German handwriting, read by Kurrent Transcriber: pages {pages}": "Alte deutsche Schrift, gelesen von Kurrent Transcriber: Seiten {pages}",
     "Note: GLM-OCR does not start ({error}), the formulas are read without it.": "Hinweis: GLM-OCR startet nicht ({error}), die Formeln werden ohne GLM-OCR gelesen.",
     "Note: GLM-OCR failed ({error}), the formulas of one page are read without it.":
         "Hinweis: GLM-OCR ist gescheitert ({error}), die Formeln einer Seite werden ohne GLM-OCR gelesen.",

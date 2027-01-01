@@ -46,6 +46,7 @@ if GPU_LINES:
 DEVICE = dict(device="gpu:0") if GPU or GPU_LINES else {}
 ONNX = sys.argv[sys.argv.index("--onnx") + 1:][:2] if "--onnx" in sys.argv[1:] else None
 formula_models = None
+loading = True
 
 
 def send(obj):
@@ -61,7 +62,7 @@ try:
     # format (peak 6.0 instead of 3.7 GB) and saves no time here.
     if ONNX:
         sys.path.insert(0, ONNX[0])                    # onnxruntime lies next to its models
-        from transcriber import onnx_engine
+        from transcriber import give_back, onnx_engine
         LINE_MODELS.update(text_detection_model_dir=os.path.join(ONNX[0], LINE_MODELS["text_detection_model_name"]),
                            text_recognition_model_dir=os.path.join(ONNX[0], LINE_MODELS["text_recognition_model_name"]), **onnx_engine(ONNX[1]))
     elif "native" not in sys.argv[1:] and not GPU and not GPU_LINES:
@@ -122,11 +123,39 @@ def formulas(path):
     return out
 
 
+def lines(image, parts=None, longest=None):
+    """Lines of the page image (path): [(text, score, [x0, y0, x1, y1], [(word, box), …], corners), …]. To save memory (readers.SEARCH_AREA), it looks for them in
+    parts: [[top, bottom, from, to], …], rows of the image and which lines count; or in a smaller image with longest pixels on the longer side."""
+    size = dict(text_det_limit_side_len=longest, text_det_limit_type="max") if longest else {}
+    if parts:
+        import cv2
+        import numpy as np
+        with open(image, "rb") as f:                   # (paths with umlauts: cv2.imread fails there on Windows)
+            page = cv2.imdecode(np.frombuffer(f.read(), np.uint8), cv2.IMREAD_COLOR)
+    out = []
+    for top, bottom, first, last in parts or [(0, 0, 0, float("inf"))]:
+        # return_word_box: word boxes from the character positions of the recognition model
+        res = ocr.predict(page[top:bottom].copy() if parts else image, return_word_box=True, **size)[0]
+
+        def box(b):
+            return [float(b[0]), float(b[1]) + top, float(b[2]), float(b[3]) + top]
+        out += [(t, float(s), box(b), [(w, box(wb)) for w, wb in zip(ws, wbs) if w.strip()], [[float(x), float(y) + top] for x, y in poly])
+                for t, s, b, ws, wbs, poly in zip(res["rec_texts"], res["rec_scores"], res["rec_boxes"],
+                                                  res["text_word"], res["text_word_boxes"], res["rec_polys"])
+                if first <= (float(b[1]) + float(b[3])) / 2 + top < last]
+    return out
+
+
 def release():
-    """Give the graphics memory that PaddlePaddle keeps for the next page back: the other models need it more, and taking it again costs no time"""
+    """Give the graphics memory that PaddlePaddle keeps for the next page back: the other models need it more, and taking it again costs no time. With DirectML
+    the main memory, once the first page has loaded the rest"""
+    global loading
     if GPU or GPU_LINES:
         import paddle
         paddle.device.cuda.empty_cache()
+    elif ONNX and ONNX[1] == "dml" and loading:
+        loading = False
+        give_back()
 
 
 for line in sys.stdin:
@@ -138,13 +167,7 @@ for line in sys.stdin:
             send({"formulas": formulas(req["formulas"])})
             release()
             continue
-        # return_word_box: word boxes from the character positions of the recognition model
-        res = ocr.predict(req["image"], return_word_box=True)[0]
-        send({"lines": [(t, float(s), [float(v) for v in b],
-                          [(w, [float(v) for v in wb]) for w, wb in zip(ws, wbs) if w.strip()],
-                          [[float(x), float(y)] for x, y in poly])
-                         for t, s, b, ws, wbs, poly in zip(res["rec_texts"], res["rec_scores"], res["rec_boxes"],
-                                                           res["text_word"], res["text_word_boxes"], res["rec_polys"])]})
+        send({"lines": lines(**req)})
         release()
     except Exception as e:                              # noqa: BLE001
         send({"error": str(e)})

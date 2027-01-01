@@ -91,13 +91,15 @@ def start(device, fallback=True):
     """llama-server with GLM-OCR on this device. 28 x 28 pixels per image token. -fa on: without flash attention, a large block on the processor needs 4
     instead of 2 GB and 55 instead of 35 s (same text; only llama.cpp with CUDA crashed with it). If the graphics unit fails, the processor continues."""
     processor = dict(options=["-t", THREADS, "-fa", "on", "-ngl", "0", "--device", "none", "--no-mmproj-offload"], environment={}, time_limit=600)
-    graphics = dict(options=["-t", THREADS, "-fa", "on", "-ngl", "99", "--device", device], environment=VULKAN, time_limit=240, fallback=processor if fallback else None,
-                    # next to Qwen it only reads formulas, one after the other (every further place costs 0.25 GB), and only needs its 2 GB of graphics memory for that
-                    **(dict(slots=1, idle=20, later=True) if "--layout-gpu" in sys.argv else dict(slots=SLOTS)))
+    # --small (little memory): a smaller memory for the context, 2.4 instead of 2.8 GB; 59 of 60 pages read exactly the same, one 3 words worse
+    saving = ["-ctk", "q8_0", "-ctv", "q8_0"] if "--small" in sys.argv else []
+    graphics = dict(options=["-t", THREADS, "-fa", "on", "-ngl", "99", "--device", device, *saving], environment=VULKAN, time_limit=240, fallback=processor if fallback else None,
+                    # next to Qwen it only reads formulas, one after the other (every further place costs 0.25 GB)
+                    slots=1 if "--layout-gpu" in sys.argv else SLOTS)
     gguf = sorted(FOLDER.glob("*.gguf"))
     vision_part = next(p for p in gguf if p.name.startswith("mmproj"))
     return Transcriber(str(FOLDER / "llama-server.exe"), str(next(p for p in gguf if p != vision_part)), str(vision_part), task="Text Recognition:", context=4096, image_max=2048,
-                     tile=784, **(graphics if device else processor))
+                     tile=784, **(dict(idle=20, later=True) if "--layout-gpu" in sys.argv or "--small" in sys.argv else {}), **(graphics if device else processor))
 
 
 def _area(b):
@@ -155,7 +157,7 @@ def load_layout():
 
 transcriber = None
 try:
-    from transcriber import SLOTS, VULKAN, Transcriber, vulkan_devices
+    from transcriber import SLOTS, VULKAN, Transcriber, give_back, vulkan_devices
     transcriber = start("" if "--probe" in sys.argv[3:] else chosen_device())     # right away: it loads while PaddlePaddle starts
     import cv2
     import numpy as np
@@ -163,6 +165,8 @@ try:
     os.chdir(FOLDER)                                            # PaddlePaddle does not find the model if the path contains umlauts: path from here on
     layout = load_layout()
     transcriber.wait_ready()
+    if "dml" in sys.argv:                                       # (the layout model calculates on the graphics unit)
+        give_back()
 except Exception as e:                                          # noqa: BLE001
     send({"error": f"GLM-OCR: {type(e).__name__}: {e}"[:500]})
     if transcriber is not None:
@@ -304,6 +308,9 @@ def noted(result):
 
 def work(request):
     global latest_id
+    if "rest" in request:                                       # another model needs the memory
+        transcriber.rest()
+        return {}
     if "certain" in request:                                    # how sure is GLM-OCR of the first words of this block? (is this a script it can read?)
         image, (x0, y0, x1, y1) = remembered[request["certain"]][0], [max(0, round(v)) for v in request["box"]]
         return lambda: dict(zip(("text", "certain", "tokens"), transcriber.certain(image[y0:y1, x0:x1])))

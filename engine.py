@@ -2031,7 +2031,7 @@ def ocr_page(pimg, pool, threads=1, fast=False, report=None):
         # Everything the result depends on: the image after covering, its orientation and what else the reading uses
         key = (hashlib.blake2b(gray, digest_size=16).digest(), gray.shape, pimg.scale, img_rot, fast, pimg.short,
                pimg.fraktur_mode, tuple(pimg.images), _mask_size(mask))
-        words, weights, pimg.fraktur = pimg.same_pages.read(key, read_it)
+        words, weights, pimg.fraktur = pimg.same_pages.read(key, read_it, None if img_rot else SamePages.picture(gray, mask, pimg.scale))
     return words, weights
 
 
@@ -2091,18 +2091,84 @@ class SamePages:
     """Results of the pages of a document that look the same after covering the real text: on slides with just text, often only
     the logo of the template is left (two sets of slides: 36 of 60 and 24 of 56 slides). Such pages are read once;
     the result only depends on the image and the values in the key. If another page is just reading the same image,
-    the page waits for it (and reads by itself if that one fails)."""
+    the page waits for it (and reads by itself if that one fails).
+    Pages also count as the same if this one shows nothing that the other one does not show: it may cover more with its real text, where the other one covers
+    something it may have a plain colour (page numbers on a coloured bar), and right at the covered text there may be small remains (the dots of an Ä).
+    The real text has to have about the same height (_mask_size)."""
+    KEPT = 12                       # compared with this many pages
+    TOLERANCE = 12                  # grey values, in a quarter of the resolution
+    DOTS = 0.35, 0.17, 1.5          # width and height of remains as a share of the height of the text; lines may have this many pt
+    HEIGHTS = 1.4                   # the typical heights of the real text differ at most by this factor
 
     def __init__(self):
         self.lock = threading.Lock()
         self.results = {}                           # key -> Future with (words, weights, Fraktur regions)
+        self.pictures = collections.OrderedDict()   # key -> what picture() returns
         self.hits = 0
 
-    def read(self, key, read_it):
-        """Result for key; read_it() determines it if it is not there yet. Every caller gets words of its own
-        (inserting them into the PDF changes them)."""
+    @staticmethod
+    def picture(gray, mask, scale):
+        """For pages that look almost the same: (image in a quarter of the resolution, where text is covered, height of the text in pt where that is close,
+        pixels of the image per pt)."""
+        small, f = cv2.resize(gray, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA), scale / 4
+        covered, close = np.zeros(small.shape, bool), np.zeros(small.shape, np.uint8)
+        for x0, y0, x1, y1 in mask:
+            for area, dx, dy, value in (covered, 1, 1, True), (close, 2, 2 + 0.3 * (y1 - y0), int(min(255, max(1, y1 - y0)))):
+                part = area[max(0, int((y0 - dy) * f)):max(0, int((y1 + dy) * f) + 1), max(0, int((x0 - dx) * f)):max(0, int((x1 + dx) * f) + 1)]
+                np.maximum(part, value, out=part)
+        return small, covered, close, f
+
+    def _like(self, key, picture):
+        """Key of a page that shows everything this one shows, or None (to be called with self.lock)."""
+        small, covered, close, f = picture
+        plain = cv2.morphologyEx(small, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)) <= 2 * self.TOLERANCE
+        for other, (small2, covered2, close2, _) in reversed(self.pictures.items()):
+            if other[1:-1] == key[1:-1] and max(other[-1], key[-1]) <= self.HEIGHTS * min(other[-1], key[-1]) and other in self.results:
+                different = (cv2.absdiff(small, small2) > self.TOLERANCE) & ~covered & ~(covered2 & plain)
+                if self._only_remains(different, np.maximum(close, close2), f):
+                    return other
+        return None
+
+    def _only_remains(self, different, close, f):
+        """Are these places so small and so close to covered text that they can only be what sticks out of it?"""
+        if (different & (close == 0)).any():
+            return False
+        wide, high, line = self.DOTS
+        for x, y, w, h, _ in cv2.connectedComponentsWithStats(different.astype(np.uint8))[2][1:]:
+            text = close[y:y + h, x:x + w].max()
+            if (min(w, h) - 1) / f > line and ((h - 1) / f > high * text or (w - 1) / f > wide * text):
+                return False
+        return True
+
+    def _there(self, w, picture, source):
+        """Is the word that was read on the page with the picture source on the page with this picture too? Otherwise it is covered here, or it comes
+        from what sticks out of the covered text there."""
+        f = picture[3]
+        spot = slice(max(0, int(w.y0 * f)), int(w.y1 * f) + 1), slice(max(0, int(w.x0 * f)), int(w.x1 * f) + 1)
+        here, there = picture[0][spot], source[0][spot]
+        if not there.size:
+            return True
+        dark = there < (int(there.min()) + int(there.max())) / 2
+        return np.count_nonzero(cv2.absdiff(here, there) > self.TOLERANCE) <= 0.5 * min(np.count_nonzero(dark), np.count_nonzero(~dark))
+
+    def read(self, key, read_it, picture=None):
+        """Result for key; read_it() determines it if it is not there yet. picture: what picture() returns for this page, or None
+        (then only exactly the same pages count). Every caller gets words of its own (inserting them into the PDF changes them)."""
+        own, source = key, None
+        if picture is not None:
+            with self.lock:
+                if key not in self.results:
+                    like = self._like(key, picture)
+                    if like is not None:
+                        key, source = like, self.pictures[like]
+                    else:
+                        self.pictures[key] = picture
+                        while len(self.pictures) > self.KEPT:
+                            self.pictures.popitem(last=False)
         while True:
             with self.lock:
+                if key not in self.results:             # (the other page has failed in the meantime)
+                    key, source = own, None
                 fut = self.results.get(key)
                 first = fut is None
                 if first:
@@ -2122,7 +2188,13 @@ class SamePages:
                 with self.lock:
                     self.hits += 1
                 break
+            key, source = own, None
         words, weights, fraktur = result
+        if source is not None:
+            real = [w for w in words if any(c.isalnum() for c in w.text)]
+            # (a character on its own is a stroke of the design that one page reads as "/" and the next one does not)
+            words = [w for w in words if self._there(w, picture, source) and any(
+                v is w or v.line == w.line and max(v.x0 - w.x1, w.x0 - v.x1, v.y0 - w.y1, w.y0 - v.y1) <= 2 * (v.y1 - v.y0) for v in real)]
         return [dataclasses.replace(w) for w in words], dict(weights), list(fraktur)
 
 
@@ -2217,6 +2289,7 @@ def ocr_page_paddle(pimg, pool, threads=1, fast=False, service=None, small=None,
     def on_begin(where="cpu"):                            # (where "gpu": readers.LineServiceGPU)
         t_begin.append(time.perf_counter())
         report("p", 0.0, T("PaddleOCR is reading"), clock=True, where=where)
+        TIMES.graphics = where == "gpu"
     lines = service.read(rgb[frame[1]:frame[3], frame[0]:frame[2]] if frame else rgb, on_begin=on_begin)
     t_end = time.perf_counter()
     TIMES.add("p_wait", (t_begin[0] if t_begin else t_end) - t_req)
@@ -4676,6 +4749,9 @@ PAGE_BYTES_PER_PIXEL = 30     # peak memory per pixel of the largest working ima
                               # (Windows job object, A4 to A0, straight and slanted): at most 28 bytes for the
                               # largest image (A0 scan 300 dpi, 120 MP); 30 with a reserve
 DESKEW_GROW = 1.2             # the target area when straightening (up to 6°) is up to 20 % larger
+MEMORY_FULL = 0.6 * 2 ** 30   # with less free memory than this, Windows constantly moves memory to the drive
+PAGE_USUAL = 0.6              # pages that run side by side count with this share of their peak: most need 250 to 400 of the 650 MB planned for A4, and
+                              # the peaks do not coincide. With 8 GB free 44 slides take 40 instead of 59 s this way, for 0.3 GB more
 
 
 def _page_memory(width, height, dpi):
@@ -4742,12 +4818,17 @@ class StageTimes:
     def __init__(self):
         self.lock = threading.Lock()
         self.t = collections.Counter()
+        self._begin()
+
+    def _begin(self):
         self.pages_without_paddle = self.pages_same = self.pages_text_only = 0
+        self.graphics = False                 # PaddleOCR calculates on the graphics unit
+        self.free = math.inf                  # the least free main memory in bytes
 
     def reset(self):
         with self.lock:
             self.t.clear()
-            self.pages_without_paddle = self.pages_same = self.pages_text_only = 0
+            self._begin()
 
     def add(self, stage, seconds):
         with self.lock:
@@ -4761,7 +4842,7 @@ class StageTimes:
 
     def text(self):
         with self.lock:
-            parts = [f"{T(name)} {self.t[k]:.0f} s" for k, name in self.NAMES if self.t[k] >= 0.5]
+            parts = [f"{T('PaddleOCR (graphics unit)' if k == 'p' and self.graphics else name)} {self.t[k]:.0f} s" for k, name in self.NAMES if self.t[k] >= 0.5]
         return ", ".join(parts) or "–"
 
 
@@ -5010,7 +5091,7 @@ def _process_doc(doc, copy, progress, cancel, auto_rotate, fast=False, log=print
                         need += readers.image_memory(page.rect.width, page.rect.height)
                     planned[next_page] = dpi, need, paddle or only_formulas, only_formulas
                 dpi, need, paddle, only_formulas = planned[next_page]
-                if pending and sum(light.get(i, m) for i, _, m in pending) + need > budget:
+                if pending and sum(min(light.get(i, m), PAGE_USUAL * m) for i, _, m in pending) + need > budget:
                     return                    # only render when a running page is finished (or light)
                 if need > budget:
                     log("  " + T("Note: Page {page} needs about {gb} GB of memory (free: {free} GB) and is processed on its own.", page=next_page + 1,
@@ -5100,6 +5181,7 @@ def _process_doc(doc, copy, progress, cancel, auto_rotate, fast=False, log=print
             # Take over finished pages immediately (even out of order): a slow page does not hold up the others,
             # and the next page can already be rendered
             finished = wait([f for _, f, _ in pending], timeout=0.25, return_when=FIRST_COMPLETED).done
+            TIMES.free = min(TIMES.free, _available_memory())
             done = [p for p in pending if p[1] in finished]
             del finished
             while done:
@@ -5200,7 +5282,7 @@ def _process_doc(doc, copy, progress, cancel, auto_rotate, fast=False, log=print
         if template_text.spots:
             log("  " + T("Recurring text (logos etc.): {n} places read the same way on all pages", n=template_text.spots) + "\n")
     if script_pages:
-        log("  " + Tn(len(script_pages), "Old German handwriting, read by Kurrent Transcriber: page {pages}", "Old German handwriting, read by Kurrent Transcriber: pages {pages}",
+        log("  " + Tn(len(script_pages), "Read with {model}: page {pages}", "Read with {model}: pages {pages}", model="Kurrent Transcriber",
                       pages=", ".join(map(str, sorted(script_pages)))) + "\n")
     return n, total_words, written
 
@@ -5304,6 +5386,7 @@ def process_pdf(src, dst, log=print, progress=None, cancel=None, auto_rotate=Tru
                         if session is not None:
                             session.service = service
                     service.with_formulas = formulas
+                    service.lacking = _script_memory
                     alone = readers.glm_available()               # GLM-OCR also reads the handwriting; next to Qwen only the formulas
                     service.with_handwriting = alone and (formulas or _vl_on(service, vl))
                     service.glm_formulas = not alone and formulas and readers.hw_folder() is not None
@@ -5330,6 +5413,9 @@ def process_pdf(src, dst, log=print, progress=None, cancel=None, auto_rotate=Tru
                 raise OcrError(T("The text layer of page {page} could not be saved.", page=lost[0] + 1))
             TIMES.since("save", t_save)
             log("  " + T("Computing time by stage (parallel pages added up): {times}", times=TIMES.text()) + "\n")
+            if TIMES.free < MEMORY_FULL:
+                log("  " + T("Note: The memory was almost full at times ({free} GB free), which slows the computer down; closing other programs helps.",
+                             free=decimal(TIMES.free / 2 ** 30)) + "\n")
             if TIMES.pages_same:
                 log("  " + T("{k} of {n} pages have the same images as an earlier one and were not read again", k=TIMES.pages_same, n=n) + "\n")
             if TIMES.pages_text_only:

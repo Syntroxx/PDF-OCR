@@ -68,6 +68,11 @@ PADDLE_MPIXELS = 4.5      # upper limit of the page image for PaddleOCR: a 16:9 
 # largest image; the peak stays in use as long as the service runs (with oneDNN, 2026-10-30, over 15 pages of
 # different formats: 3.68 GB). With a reserve:
 PADDLE_RESERVE = (0.9 + 0.75 * PADDLE_MPIXELS) * 2 ** 30
+PLENTY = 12 * 2 ** 30       # free main memory from which on all models fit in at once on a graphics unit that has no memory of its own …
+SEARCH_AREA = 2 ** 21       # … below that PaddleOCR looks for the lines in images with at most this many pixels there: 2.4 instead of 3.7 GB (DirectML
+                            # takes its memory in steps). It looks at upright pages in two parts if there is an empty row between them, otherwise in a smaller
+                            # image; what is in the lines is read from the full image as always. 57 of 60 pages of handwriting read the same this way, 6
+                            # words out of 5400 fewer (20 fewer if all of them are searched in a smaller image); print stays the same
 TWO_FROM_PAGES = 6        # a second reader service from this many pages with images on (dense scans take over 20 s per page)
 TWO_FROM_CORES = 8        # ... and this many logical cores
 TWO_MEMORY = 4 * 2 ** 30   # ... and if this much memory stays free besides both services
@@ -1606,6 +1611,23 @@ def _working_set(pid):
         k32.CloseHandle(h)
 
 
+def search_parts(rgb):
+    """The two parts of an upright page image, each with at most SEARCH_AREA pixels, in which PaddleOCR looks for the lines: [[top, bottom, from, to], …] in rows, the
+    lines between from and to count; None if there is no row without ink where they meet. Both have the same size, because DirectML prepares its steps for every
+    size anew; for the same reason not for slides, which are seldom empty in the middle and lose nothing in a smaller image."""
+    height, width = rgb.shape[:2]
+    most = SEARCH_AREA // (max(1, round(width / 32)) * 32) // 32 * 32 + 15          # (PaddleOCR rounds both sides to multiples of 32)
+    if width > height or not most < height <= 2 * most - 24:
+        return None
+    rows = rgb[height - most + 4:most - 4].min(axis=2).astype(np.int16)             # where the parts overlap
+    empty = (np.abs(rows - np.median(rows, axis=1, keepdims=True)) > 50).mean(axis=1) <= 0.002
+    runs = np.flatnonzero(np.convolve(empty, np.ones(3), "valid") == 3)            # (three empty rows, one below the other)
+    if not len(runs):
+        return None
+    cut = height - most + 5 + int(runs[np.abs(runs - len(rows) / 2).argmin()])
+    return [[0, most, 0, cut], [height - most, height, cut, height]]
+
+
 class PaddleService:
     """A PaddleOCR process. Requests run one after the other (PaddleOCR uses several cores by itself); a page that is not
     finished in time or crashes the service is taken over without PaddleOCR, and the service then continues without
@@ -1626,6 +1648,7 @@ class PaddleService:
         self.formulas_off = False                         # after an error of the formula recognition: only lines from then on
         self.where = "cpu"                                # where the service calculates (for the display)
         self.graphics = None                              # services on the graphics card: shared lock (Readers)
+        self.small = False                                # graphics unit, little memory: looks for the lines in smaller images (SEARCH_AREA)
 
     @classmethod
     def trial(cls, folder, cancelled=lambda: False):
@@ -1767,7 +1790,11 @@ class PaddleService:
                 del png
                 if not self._ready():
                     return None
-                self.proc.stdin.write(json.dumps({"image": str(path)}) + "\n")
+                how = {}
+                if self.small and self.onnx[1:] == ["dml"] and rgb.shape[0] * rgb.shape[1] > SEARCH_AREA:
+                    parts = search_parts(rgb)
+                    how = {"parts": parts} if parts else {"longest": int((0.95 * SEARCH_AREA / (rgb.shape[0] * rgb.shape[1])) ** 0.5 * max(rgb.shape[:2]))}
+                self.proc.stdin.write(json.dumps({"image": str(path), **how}) + "\n")
                 self.proc.stdin.flush()
                 msg = self._answer(PAGE_TIMEOUT)
                 if msg is None:
@@ -1897,12 +1924,16 @@ class _Answers:
             place.put(None)
 
 
+MODEL = "read", "certain", "formulas"         # requests to VLService that the model answers, not only the layout model
+
+
 class VLService(PaddleService):
     """A PaddleOCR-VL process on the graphics card (vl_reader.py). A page that fails or is not finished in time keeps the
     result without VL; after MAX_FAILURES failures the run continues without VL. If Qwen is set up (qwen), it reads the
     blocks found by the layout model of PaddleOCR-VL; if it fails, PaddleOCR-VL continues.
     Several pages can ask at the same time: Qwen and GLM-OCR read several blocks at once (transcriber.SLOTS), next to PaddleOCR on the graphics card."""
 
+    turns, model_used = None, float("-inf")              # takes turns with Kurrent Transcriber (Turns); when its model has read something
     REFUSED, RECOVERED = 3, 20                           # so many pages in a row that it cannot read count as a failure; after so many answers an earlier one is forgotten
     WHERE, TIME_LIMIT = "gpu", VL_TIMEOUT
     ONE_PAGE_LOST = "Note: The handwriting model failed ({error}), one page is read without it."
@@ -2037,7 +2068,8 @@ class VLService(PaddleService):
                 proc = self.proc
             # PaddlePaddle takes turns with the other services on the graphics card, llama-server reads next to them
             alone = kind not in ("read", "certain") or self.reader == "PaddleOCR-VL"
-            with (self.graphics if alone else None) or contextlib.nullcontext():
+            turn = self.turns.turn("GLM-OCR") if self.turns and kind in MODEL else contextlib.nullcontext()
+            with (self.graphics if alone else None) or contextlib.nullcontext(), turn:
                 if on_begin:
                     on_begin()
                 with self.lock:
@@ -2054,6 +2086,8 @@ class VLService(PaddleService):
             if msg is None:
                 raise RuntimeError(T("no answer"))
             with self.lock:
+                if kind in MODEL:
+                    self.model_used = time.monotonic()
                 if "error" not in msg:
                     self.refused, self.answered = 0, self.answered + 1
                     if self.answered >= self.RECOVERED and self.failures < MAX_FAILURES:
@@ -2094,16 +2128,28 @@ class HandwritingService(VLService):
     WHERE, TIME_LIMIT = "cpu", 1800
     DOES_NOT_START = "Note: The handwriting model does not start ({error}). Handwriting is read without it."
 
-    def __init__(self, log=print):
+    def __init__(self, log=print, small=False):
         super().__init__(log)
         self.reader = "GLM-OCR"
+        self.small = small                                # little memory: GLM-OCR takes less and is only there while it is needed
 
     def _command(self):
         env = dict(os.environ, PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK="True", OMP_WAIT_POLICY="PASSIVE")
-        return [str(paddle_python()), "-I", "-X", "utf8", str(_hw_script()), str(hw_folder()), str(hw_threads()), *(["--onnx", *onnx()] if onnx() else [])], env
+        return [str(paddle_python()), "-I", "-X", "utf8", str(_hw_script()), str(hw_folder()), str(hw_threads()), *(["--onnx", *onnx()] if onnx() else []),
+                *(["--small"] if self.small else [])], env
 
     def _ready(self):
         return PaddleService._ready(self)
+
+    def loaded(self):
+        """Is GLM-OCR probably loaded? With little memory it ends after 20 s without work (hw_reader.py)"""
+        return not self.small or time.monotonic() - self.model_used < 20
+
+    def rest(self):
+        """GLM-OCR makes room for another model if it is not reading anything (it starts again when it is needed)"""
+        if not getattr(self, "loading", False) and self.proc is not None:
+            self._request("rest", None, None, None, {"rest": True}, self.generation)
+            self.model_used = float("-inf")
 
     def formulas(self, rgb, on_begin=None):
         """Like PaddleService.formulas, read by GLM-OCR"""
@@ -2134,6 +2180,45 @@ class FormulaServiceGLM(HandwritingService):
         return ([str(vl_python()), *command[1:], "--layout-gpu"] if vl_available() else command), env
 
 
+class Turns:
+    """Two models on a computer whose memory may not be enough for both. If there is room for the second one, they read side by side, otherwise one after the other:
+    requests to the other model wait until the running ones are done. Nobody waits forever: as soon as the other model is waiting, no new ones begin, and whoever is
+    waiting when the turn changes is served together.
+    room(who): is this model loaded, or is there enough memory to load it? make_room(who): the other model gives its memory back"""
+
+    def __init__(self, room, make_room):
+        self.gate, self.room, self.make_room = threading.Condition(), room, make_room
+        self.who, self.allowed = None, 0                            # who began last; so many more of them may begin although the other model is waiting
+        self.running, self.waiting = collections.Counter(), collections.Counter()
+
+    def _others(self, counter, who):
+        return any(n for k, n in counter.items() if k != who)
+
+    def _may_begin(self, who):
+        if who == self.who and not self.allowed and self._others(self.waiting, who):
+            return False
+        return bool(self.running[who]) or not self._others(self.running, who) or self.room(who)
+
+    @contextlib.contextmanager
+    def turn(self, who):
+        with self.gate:
+            self.waiting[who] += 1
+            self.gate.wait_for(lambda: self._may_begin(who))
+            if who != self.who:
+                self.who, self.allowed = who, self.waiting[who]
+            self.waiting[who] -= 1
+            self.allowed = max(0, self.allowed - 1)
+            if not self.running[who] and not self._others(self.running, who) and not self.room(who):
+                self.make_room(who)
+            self.running[who] += 1
+        try:
+            yield
+        finally:
+            with self.gate:
+                self.running[who] -= 1
+                self.gate.notify_all()
+
+
 class OldScriptService:
     """Kurrent Transcriber (1 billion parameters, in llama.cpp) reads whole pages in Kurrent, Sütterlin and other old German hands, on the graphics unit
     if the trial during setup has worked there (geraet.json), otherwise on the processor. It starts with the first page that needs it."""
@@ -2146,6 +2231,7 @@ class OldScriptService:
 
     def __init__(self, log=print):
         self.log, self.lock, self.failures, self.transcriber, self.graphics = log, threading.Lock(), 0, None, None
+        self.small, self.turns = False, None                  # little memory: it takes turns with GLM-OCR (Turns)
         self.where = "gpu" if self.device() else "cpu"
 
     @staticmethod
@@ -2156,17 +2242,19 @@ class OldScriptService:
             return ""
 
     @classmethod
-    def start(cls, folder, device, fallback=True):
-        """llama-server with the model from folder on this device ("" for the processor)"""
+    def start(cls, folder, device, fallback=True, small=False):
+        """llama-server with the model from folder on this device ("" for the processor); small: little memory"""
         from transcriber import VULKAN, Transcriber
         processor = dict(options=["-t", str(_paddle_threads()), "-fa", "on", "-ngl", "0", "--device", "none", "--no-mmproj-offload"], environment={}, time_limit=1800)
-        # next to Qwen graphics memory is scarce: with a smaller memory for its context (q8_0) it takes 2.5 instead of 2.9 GB and reads the same, and after a while
-        # without a page it makes room (it is back in 3 s)
-        graphics = dict(options=["-t", "2", "-fa", "on", "-ngl", "99", "--device", device, *(["-ctk", "q8_0", "-ctv", "q8_0"] if vl_available() else [])],
-                        environment=VULKAN, time_limit=300, fallback=processor if fallback else None, idle=20 if vl_available() else None)
+        # next to Qwen graphics memory is scarce, on small computers all of it: with a smaller memory for its context (q8_0) it takes 2.5 instead of 2.9 GB and
+        # reads the same, and after a while without a page it makes room (it is back in 3 s)
+        saving = small or vl_available()
+        graphics = dict(options=["-t", "2", "-fa", "on", "-ngl", "99", "--device", device, *(["-ctk", "q8_0", "-ctv", "q8_0"] if saving else [])],
+                        environment=VULKAN, time_limit=300, fallback=processor if fallback else None)
         vision_part = next(folder.glob("mmproj*.gguf"))
         model = next(p for p in sorted(folder.glob("*.gguf")) if p != vision_part)
-        return Transcriber(str(folder / "llama-server.exe"), str(model), str(vision_part), task=None, context=8192, image_max=cls.IMAGE, tile=784, **(graphics if device else processor))
+        return Transcriber(str(folder / "llama-server.exe"), str(model), str(vision_part), task=None, context=8192, image_max=cls.IMAGE, tile=784,
+                           idle=20 if small or device and vl_available() else None, **(graphics if device else processor))
 
     @classmethod
     def trial(cls, folder, cancelled=lambda: False):
@@ -2214,7 +2302,7 @@ class OldScriptService:
         in bytes if the memory is not enough to start the model"""
         if on_launch and self.loading:
             on_launch()                                   # (it is still loading in the background: _launch)
-        with self.lock:
+        with self.turns.turn("Kurrent Transcriber") if self.turns else contextlib.nullcontext(), self.lock:
             if not self._launch(on_launch, lacking):
                 return None
             try:
@@ -2245,7 +2333,7 @@ class OldScriptService:
             on_launch()
         self.loading = True
         try:
-            self.transcriber = transcriber = self.start(old_script_folder(), self.device())
+            self.transcriber = transcriber = self.start(old_script_folder(), self.device(), small=self.small)
             transcriber.wait_ready()
             if self.failures >= MAX_FAILURES:           # closed or cancelled in the meantime: do not leave its process behind
                 self._stop()
@@ -2263,6 +2351,16 @@ class OldScriptService:
             self.log("  " + T("Note: The model for old German handwriting failed ({error}), it is read without it.", error=error) + "\n")
         self._stop()
 
+    def loaded(self):
+        t = self.transcriber
+        return t is not None and not t.sleeping
+
+    def rest(self):
+        """Make room for another model; it is loaded again with the next page"""
+        t = self.transcriber
+        if t is not None:
+            t.rest()
+
     def _stop(self):
         transcriber, self.transcriber = self.transcriber, None
         if transcriber is not None:
@@ -2277,7 +2375,7 @@ class OldScriptService:
         def launch():
             with self.lock:
                 self._launch(lacking=lacking)
-        if self.transcriber is None and not self.loading and self.failures < MAX_FAILURES:
+        if not self.turns and self.transcriber is None and not self.loading and self.failures < MAX_FAILURES:
             threading.Thread(target=launch, daemon=True).start()
 
     def cancel(self):
@@ -2394,6 +2492,9 @@ class Readers:
     def __init__(self, log=print, free_bytes=0):
         self.log = log
         self.two = self._enough_for_two(free_bytes)
+        self.small = free_bytes < PLENTY                 # (once for all files: what is free later no longer counts the graphics memory of the running services)
+        self.turns = Turns(self._room, self._make_room) if self.small and not vl_available() else None
+        self.lacking = None                              # None or (free, needed) in bytes if the memory is not enough for another model (engine._script_memory)
         self._processor_services()
         self.lock = threading.Lock()
         self.read_images = {}                            # checksum of the image -> lines
@@ -2420,6 +2521,7 @@ class Readers:
     def _processor_services(self):
         """New first reader service on the processor (without a process: it starts with the first request)."""
         self.first = PaddleService(self._report)
+        self.first.small = self.small
         self.services = [self.first]
         self.free = queue.Queue()                    # services that are not reading anything right now
         self.free.put(self.first)
@@ -2642,7 +2744,22 @@ class Readers:
             if self.script_service is None:
                 self.script_service = OldScriptService(self._report)
                 self.script_service.graphics = self.graphics
+                self.script_service.small, self.script_service.turns = self.small, self.turns
             return self.script_service
+
+    def _room(self, who):
+        """Is this model loaded, or is there enough memory to load it? (Turns)"""
+        d = self.vl_service if who == "GLM-OCR" else self.script_service
+        return d is not None and d.loaded() or not (self.lacking and self.lacking())
+
+    def _make_room(self, who):
+        """The other model gives its memory back; Windows needs a moment for that"""
+        d = self.script_service if who == "GLM-OCR" else self.vl_service
+        if d is not None and d.loaded():
+            d.rest()
+            until = time.monotonic() + 3
+            while time.monotonic() < until and not self._room(who):
+                time.sleep(0.1)
 
     def vl_start_ahead(self):
         """Start PaddleOCR-VL in the background right now (loads its model) while the program reads the first pages;
@@ -2656,8 +2773,9 @@ class Readers:
             if self.ended:
                 return None
             if self.vl_service is None:
-                self.vl_service = VLService(self._report) if vl_available() else HandwritingService(self._report)
+                self.vl_service = VLService(self._report) if vl_available() else HandwritingService(self._report, self.small)
                 self.vl_service.graphics = self.graphics if vl_available() else None
+                self.vl_service.turns = self.turns
             return self.vl_service
 
     def _all(self):

@@ -81,6 +81,15 @@ def onnx_engine(device):
     return dict(engine="onnxruntime", engine_config=config)
 
 
+def give_back(process=-1):
+    """Return main memory that was only needed for loading the models to Windows (-1: of this process, otherwise a handle). What is used again comes back by
+    itself: then a reader service takes 0.1 to 0.3 instead of 0.7 to 1.1 GB, llama-server 0.1 instead of 0.4 to 0.5 GB, and they are just as fast"""
+    try:
+        ctypes.windll.psapi.EmptyWorkingSet(ctypes.c_void_p(int(process)))
+    except (OSError, AttributeError):
+        pass
+
+
 class Transcriber:
     """llama-server with a model that reads images, up to slots blocks at the same time. On a graphics unit four at once take little more time than one: 48
     blocks with Qwen 52 instead of 106 s, with GLM-OCR 24 instead of 32 s. They creep a little into each other's results: 47 of 48 texts are the same, 1722
@@ -89,8 +98,8 @@ class Transcriber:
     task: what it should do with the image; context: tokens for image, instruction and answer; image_max: tokens per image; tile: pixels per image
     token; time_limit: seconds per block; options: more switches for llama-server; variables: environment variables for it; fallback:
     dict(options=…, variables=…, time_limit=…) to continue with as soon as something goes wrong (the processor instead of the graphics unit);
-    fell_back is then True. idle: the server ends after so many seconds without work and starts again with the next image, for models that share the graphics
-    memory with Qwen; later: it only starts with the first image."""
+    fell_back is then True. idle: the server ends after so many seconds without work and starts again with the next image (it is back in 3 s), for models that
+    share the graphics memory with Qwen and for computers with little memory; later: it only starts with the first image."""
     START = 180                                         # s until the server is ready (measured 5 s, longer the first time)
     RESTARTS = 3                                       # so many times per run
     idle, sleeping, ended, busy, used = None, False, False, 0, 0.0      # sleeping: ended for want of work; busy: images being read; used: when the last one was finished
@@ -107,14 +116,17 @@ class Transcriber:
         if idle:
             threading.Thread(target=self._rest, daemon=True).start()
 
+    def rest(self, unused=0):
+        """End the server if it is not reading anything and nobody has needed it for so many seconds; it starts again with the next image"""
+        with self.repair:
+            if not self.sleeping and not self.ended and not self.busy and time.monotonic() - self.used >= unused:
+                self._kill()
+                self.sleeping = True
+
     def _rest(self):
-        """End the server when nobody has needed it for a while"""
         while not self.ended:
             time.sleep(self.idle / 4)
-            with self.repair:
-                if not self.sleeping and not self.ended and not self.busy and time.monotonic() - self.used >= self.idle:
-                    self._kill()
-                    self.sleeping = True
+            self.rest(self.idle)
 
     @contextlib.contextmanager
     def _awake(self):
@@ -180,6 +192,8 @@ class Transcriber:
                 raise RuntimeError(f"llama-server exited during startup (code {self.proc.returncode})")
             try:
                 if self._fetch("/health").status == 200:
+                    if "none" not in self.options:          # (on the processor it would need all of it again right away)
+                        give_back(self.proc._handle)
                     return
             except OSError:
                 pass
